@@ -246,6 +246,18 @@ namespace SecHex_GUI
 
         private void AddSnapshotValue(RegistrySnapshot snapshot, RegistryHive hive, string path, string valueName)
         {
+            try
+            {
+                AddSnapshotValueCore(snapshot, hive, path, valueName);
+            }
+            catch (Exception ex)
+            {
+                throw new IOException($"Cannot read {hive}\\{path} [{valueName}]: {ex.Message}", ex);
+            }
+        }
+
+        private void AddSnapshotValueCore(RegistrySnapshot snapshot, RegistryHive hive, string path, string valueName)
+        {
             using RegistryKey? key = hive == RegistryHive.LocalMachine
                 ? Registry.LocalMachine.OpenSubKey(path)
                 : Registry.CurrentUser.OpenSubKey(path);
@@ -325,15 +337,15 @@ namespace SecHex_GUI
             AddSnapshotValues(snapshot, RegistryHive.LocalMachine,
                 "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "ProductId");
 
-            string[] computerNameKeys =
+            foreach (string key in new[]
             {
                 "SYSTEM\\CurrentControlSet\\Control\\ComputerName\\ComputerName",
-                "SYSTEM\\CurrentControlSet\\Control\\ComputerName\\ActiveComputerName",
-                "SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters"
-            };
-            foreach (string key in computerNameKeys)
+                "SYSTEM\\CurrentControlSet\\Control\\ComputerName\\ActiveComputerName"
+            })
                 AddSnapshotValues(snapshot, RegistryHive.LocalMachine, key,
-                    "ComputerName", "ActiveComputerName", "ComputerNamePhysicalDnsDomain", "Hostname", "NV Hostname");
+                    "ComputerName", "ActiveComputerName", "ComputerNamePhysicalDnsDomain");
+            AddSnapshotValues(snapshot, RegistryHive.LocalMachine,
+                "SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters", "Hostname", "NV Hostname");
 
             using (RegistryKey? interfaces = Registry.LocalMachine.OpenSubKey(
                 "SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces"))
@@ -353,9 +365,14 @@ namespace SecHex_GUI
                 if (adapters != null)
                 {
                     foreach (string name in adapters.GetSubKeyNames())
+                    {
+                        // SpoofMAC skips this protected, non-adapter key as well.
+                        if (name.Equals("Properties", StringComparison.OrdinalIgnoreCase))
+                            continue;
                         AddSnapshotValues(snapshot, RegistryHive.LocalMachine,
                             $"SYSTEM\\CurrentControlSet\\Control\\Class\\{{4d36e972-e325-11ce-bfc1-08002be10318}}\\{name}",
                             "NetworkAddress");
+                    }
                 }
             }
 
@@ -421,26 +438,41 @@ namespace SecHex_GUI
             if (snapshot == null || snapshot.Version != 1)
                 throw new InvalidDataException("Unsupported or damaged restore snapshot.");
 
+            List<string> errors = new();
             foreach (RegistrySnapshotEntry entry in snapshot.Entries)
             {
-                RegistryKey? key = entry.Hive.Equals("HKCU", StringComparison.OrdinalIgnoreCase)
-                    ? Registry.CurrentUser.OpenSubKey(entry.Path, writable: true)
-                    : Registry.LocalMachine.OpenSubKey(entry.Path, writable: true);
-
-                if (key == null)
-                    continue;
-
-                using (key)
+                try
                 {
+                    RegistryKey root = entry.Hive.ToUpperInvariant() switch
+                    {
+                        "HKCU" => Registry.CurrentUser,
+                        "HKLM" => Registry.LocalMachine,
+                        _ => throw new InvalidDataException("Unknown registry hive.")
+                    };
+                    using RegistryKey? key = root.OpenSubKey(entry.Path, writable: true);
+                    if (key == null)
+                    {
+                        if (entry.Exists)
+                            throw new IOException("Registry key is missing.");
+                        continue;
+                    }
                     if (!entry.Exists)
                     {
                         key.DeleteValue(entry.ValueName, false);
                         continue;
                     }
 
-                    key.SetValue(entry.ValueName, DeserializeRegistryValue(entry), entry.Kind);
+                    key.SetValue(entry.ValueName, DeserializeRegistryValue(entry) ??
+                        throw new InvalidDataException("Missing saved value."), entry.Kind);
+                }
+                catch (Exception ex)
+                {
+                    errors.Add($"{entry.Hive}\\{entry.Path} [{entry.ValueName}]: {ex.Message}");
                 }
             }
+            if (errors.Count > 0)
+                throw new IOException($"Restore incomplete ({errors.Count} errors). Snapshot retained.\n" +
+                    string.Join("\n", errors.Take(5)));
         }
 
         private void AppendLogEntryToWindow(string logEntryBefore, string logEntryAfter)
