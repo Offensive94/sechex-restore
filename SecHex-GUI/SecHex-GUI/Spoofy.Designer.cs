@@ -41,6 +41,7 @@
             spoofall = new Siticone.Desktop.UI.WinForms.SiticoneButton();
             product = new Siticone.Desktop.UI.WinForms.SiticoneButton();
             backup = new Siticone.Desktop.UI.WinForms.SiticoneButton();
+            restore = new Siticone.Desktop.UI.WinForms.SiticoneButton();
             systemcleaner = new MetroFramework.Controls.MetroCheckBox();
             logwind = new MetroFramework.Controls.MetroCheckBox();
             lgbt = new MetroFramework.Controls.MetroCheckBox();
@@ -48,9 +49,9 @@
             MachineId = new Siticone.Desktop.UI.WinForms.SiticoneButton();
             label1 = new Label();
             SuspendLayout();
-            // 
+            //
             // disk
-            // 
+            //
             disk.Animated = true;
             disk.AutoRoundedCorners = true;
             disk.BackColor = Color.Transparent;
@@ -337,9 +338,33 @@
             backup.TabIndex = 19;
             backup.Text = "BACKUP";
             backup.Click += backup_Click;
-            // 
+            //
+            // restore
+            //
+            restore.Animated = true;
+            restore.AutoRoundedCorners = true;
+            restore.BackColor = Color.Transparent;
+            restore.BorderColor = Color.White;
+            restore.BorderRadius = 15;
+            restore.BorderThickness = 1;
+            restore.CustomBorderColor = Color.Transparent;
+            restore.DisabledState.BorderColor = Color.DarkGray;
+            restore.DisabledState.CustomBorderColor = Color.DarkGray;
+            restore.DisabledState.FillColor = Color.FromArgb(169, 169, 169);
+            restore.DisabledState.ForeColor = Color.FromArgb(141, 141, 141);
+            restore.FillColor = Color.Transparent;
+            restore.Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
+            restore.ForeColor = Color.White;
+            restore.Location = new Point(175, 235);
+            restore.Name = "restore";
+            restore.PressedDepth = 60;
+            restore.Size = new Size(157, 32);
+            restore.TabIndex = 39;
+            restore.Text = "RESTORE";
+            restore.Click += restore_Click;
+            //
             // systemcleaner
-            // 
+            //
             systemcleaner.AutoSize = true;
             systemcleaner.Location = new Point(12, 343);
             systemcleaner.Name = "systemcleaner";
@@ -448,6 +473,7 @@
             Controls.Add(logwind);
             Controls.Add(systemcleaner);
             Controls.Add(backup);
+            Controls.Add(restore);
             Controls.Add(product);
             Controls.Add(spoofall);
             Controls.Add(req);
@@ -484,6 +510,7 @@
         private Siticone.Desktop.UI.WinForms.SiticoneButton spoofall;
         private Siticone.Desktop.UI.WinForms.SiticoneButton product;
         private Siticone.Desktop.UI.WinForms.SiticoneButton backup;
+        private Siticone.Desktop.UI.WinForms.SiticoneButton restore;
         private MetroFramework.Controls.MetroCheckBox systemcleaner;
         private MetroFramework.Controls.MetroCheckBox logwind;
         private MetroFramework.Controls.MetroCheckBox lgbt;

@@ -9,6 +9,7 @@ using System.Runtime.InteropServices;
 using MetroFramework.Controls;
 using Microsoft.Toolkit.Uwp.Notifications;
 using System.Media;
+using System.Text.Json;
 
 namespace SecHex_GUI
 {
@@ -224,6 +225,224 @@ namespace SecHex_GUI
             AppendLogEntryToWindow(logEntryBefore, logEntryAfter);
         }
 
+        private sealed class RegistrySnapshot
+        {
+            public int Version { get; set; } = 1;
+            public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+            public List<RegistrySnapshotEntry> Entries { get; set; } = new();
+        }
+
+        private sealed class RegistrySnapshotEntry
+        {
+            public string Hive { get; set; } = string.Empty;
+            public string Path { get; set; } = string.Empty;
+            public string ValueName { get; set; } = string.Empty;
+            public bool Exists { get; set; }
+            public RegistryValueKind Kind { get; set; } = RegistryValueKind.String;
+            public string? Data { get; set; }
+        }
+
+        private string SnapshotPath => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Backup", "restore-snapshot.json");
+
+        private void AddSnapshotValue(RegistrySnapshot snapshot, RegistryHive hive, string path, string valueName)
+        {
+            using RegistryKey? key = hive == RegistryHive.LocalMachine
+                ? Registry.LocalMachine.OpenSubKey(path)
+                : Registry.CurrentUser.OpenSubKey(path);
+
+            RegistrySnapshotEntry entry = new()
+            {
+                Hive = hive == RegistryHive.LocalMachine ? "HKLM" : "HKCU",
+                Path = path,
+                ValueName = valueName
+            };
+
+            if (key == null || !key.GetValueNames().Contains(valueName, StringComparer.OrdinalIgnoreCase))
+            {
+                snapshot.Entries.Add(entry);
+                return;
+            }
+
+            object? value = key.GetValue(valueName, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+            entry.Exists = true;
+            entry.Kind = key.GetValueKind(valueName);
+            entry.Data = SerializeRegistryValue(value, entry.Kind);
+            snapshot.Entries.Add(entry);
+        }
+
+        private static string? SerializeRegistryValue(object? value, RegistryValueKind kind)
+        {
+            if (value == null)
+                return null;
+
+            return kind switch
+            {
+                RegistryValueKind.Binary => Convert.ToBase64String((byte[])value),
+                RegistryValueKind.MultiString => JsonSerializer.Serialize((string[])value),
+                RegistryValueKind.DWord => Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture),
+                RegistryValueKind.QWord => Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture),
+                _ => value.ToString()
+            };
+        }
+
+        private static object? DeserializeRegistryValue(RegistrySnapshotEntry entry)
+        {
+            if (entry.Data == null)
+                return null;
+
+            return entry.Kind switch
+            {
+                RegistryValueKind.Binary => Convert.FromBase64String(entry.Data),
+                RegistryValueKind.MultiString => JsonSerializer.Deserialize<string[]>(entry.Data) ?? Array.Empty<string>(),
+                RegistryValueKind.DWord => int.Parse(entry.Data, System.Globalization.CultureInfo.InvariantCulture),
+                RegistryValueKind.QWord => long.Parse(entry.Data, System.Globalization.CultureInfo.InvariantCulture),
+                _ => entry.Data
+            };
+        }
+
+        private void AddSnapshotValues(RegistrySnapshot snapshot, RegistryHive hive, string path, params string[] valueNames)
+        {
+            foreach (string valueName in valueNames)
+                AddSnapshotValue(snapshot, hive, path, valueName);
+        }
+
+        private RegistrySnapshot BuildSnapshot()
+        {
+            RegistrySnapshot snapshot = new();
+
+            AddSnapshotValues(snapshot, RegistryHive.LocalMachine,
+                "SYSTEM\\CurrentControlSet\\Control\\IDConfigDB\\Hardware Profiles\\0001", "HwProfileGuid");
+            AddSnapshotValues(snapshot, RegistryHive.LocalMachine,
+                "SOFTWARE\\Microsoft\\Cryptography", "MachineGuid");
+            AddSnapshotValues(snapshot, RegistryHive.LocalMachine,
+                "SOFTWARE\\Microsoft\\SQMClient", "MachineId");
+            AddSnapshotValues(snapshot, RegistryHive.LocalMachine,
+                "SYSTEM\\CurrentControlSet\\Control\\SystemInformation", "BIOSReleaseDate");
+            AddSnapshotValues(snapshot, RegistryHive.LocalMachine,
+                "SYSTEM\\CurrentControlSet\\Control\\Nsi\\{eb004a03-9b1a-11d4-9123-0050047759bc}\\26", "VariableId");
+            AddSnapshotValues(snapshot, RegistryHive.LocalMachine,
+                "HARDWARE\\DESCRIPTION\\System\\BIOS", "SystemSerialNumber");
+            AddSnapshotValues(snapshot, RegistryHive.LocalMachine,
+                "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "ProductId");
+
+            string[] computerNameKeys =
+            {
+                "SYSTEM\\CurrentControlSet\\Control\\ComputerName\\ComputerName",
+                "SYSTEM\\CurrentControlSet\\Control\\ComputerName\\ActiveComputerName",
+                "SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters"
+            };
+            foreach (string key in computerNameKeys)
+                AddSnapshotValues(snapshot, RegistryHive.LocalMachine, key,
+                    "ComputerName", "ActiveComputerName", "ComputerNamePhysicalDnsDomain", "Hostname", "NV Hostname");
+
+            using (RegistryKey? interfaces = Registry.LocalMachine.OpenSubKey(
+                "SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces"))
+            {
+                if (interfaces != null)
+                {
+                    foreach (string name in interfaces.GetSubKeyNames())
+                        AddSnapshotValues(snapshot, RegistryHive.LocalMachine,
+                            $"SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces\\{name}",
+                            "Hostname", "NV Hostname");
+                }
+            }
+
+            using (RegistryKey? adapters = Registry.LocalMachine.OpenSubKey(
+                "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e972-e325-11ce-bfc1-08002be10318}"))
+            {
+                if (adapters != null)
+                {
+                    foreach (string name in adapters.GetSubKeyNames())
+                        AddSnapshotValues(snapshot, RegistryHive.LocalMachine,
+                            $"SYSTEM\\CurrentControlSet\\Control\\Class\\{{4d36e972-e325-11ce-bfc1-08002be10318}}\\{name}",
+                            "NetworkAddress");
+                }
+            }
+
+            using (RegistryKey? scsiPorts = Registry.LocalMachine.OpenSubKey("HARDWARE\\DEVICEMAP\\Scsi"))
+            {
+                if (scsiPorts != null)
+                {
+                    foreach (string port in scsiPorts.GetSubKeyNames())
+                    {
+                        using RegistryKey? buses = scsiPorts.OpenSubKey(port);
+                        if (buses == null) continue;
+                        foreach (string bus in buses.GetSubKeyNames())
+                        {
+                            string path = $"HARDWARE\\DEVICEMAP\\Scsi\\{port}\\{bus}\\Target Id 0\\Logical Unit Id 0";
+                            AddSnapshotValues(snapshot, RegistryHive.LocalMachine, path,
+                                "DeviceIdentifierPage", "Identifier", "InquiryData", "SerialNumber");
+                        }
+                    }
+                }
+            }
+
+            using (RegistryKey? ide = Registry.LocalMachine.OpenSubKey("SYSTEM\\CurrentControlSet\\Enum\\IDE"))
+            {
+                if (ide != null)
+                {
+                    foreach (string controller in ide.GetSubKeyNames())
+                    {
+                        using RegistryKey? controllerKey = ide.OpenSubKey(controller);
+                        if (controllerKey == null) continue;
+                        foreach (string disk in controllerKey.GetSubKeyNames())
+                            AddSnapshotValues(snapshot, RegistryHive.LocalMachine,
+                                $"SYSTEM\\CurrentControlSet\\Enum\\IDE\\{controller}\\{disk}", "SerialNumber");
+                    }
+                }
+            }
+
+            AddSnapshotValues(snapshot, RegistryHive.CurrentUser,
+                "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\RunMRU",
+                "MRU0", "MRU1", "MRU2", "MRU3", "MRU4");
+
+            return snapshot;
+        }
+
+        private void CreateRestoreSnapshot(bool overwrite)
+        {
+            string folder = Path.GetDirectoryName(SnapshotPath)!;
+            Directory.CreateDirectory(folder);
+            if (!overwrite && File.Exists(SnapshotPath))
+                return;
+
+            RegistrySnapshot snapshot = BuildSnapshot();
+            string tempPath = SnapshotPath + ".tmp";
+            File.WriteAllText(tempPath, JsonSerializer.Serialize(snapshot, new JsonSerializerOptions { WriteIndented = true }));
+            File.Move(tempPath, SnapshotPath, true);
+        }
+
+        private void RestoreSnapshot()
+        {
+            if (!File.Exists(SnapshotPath))
+                throw new FileNotFoundException("Restore snapshot was not found.", SnapshotPath);
+
+            RegistrySnapshot? snapshot = JsonSerializer.Deserialize<RegistrySnapshot>(File.ReadAllText(SnapshotPath));
+            if (snapshot == null || snapshot.Version != 1)
+                throw new InvalidDataException("Unsupported or damaged restore snapshot.");
+
+            foreach (RegistrySnapshotEntry entry in snapshot.Entries)
+            {
+                RegistryKey? key = entry.Hive.Equals("HKCU", StringComparison.OrdinalIgnoreCase)
+                    ? Registry.CurrentUser.OpenSubKey(entry.Path, writable: true)
+                    : Registry.LocalMachine.OpenSubKey(entry.Path, writable: true);
+
+                if (key == null)
+                    continue;
+
+                using (key)
+                {
+                    if (!entry.Exists)
+                    {
+                        key.DeleteValue(entry.ValueName, false);
+                        continue;
+                    }
+
+                    key.SetValue(entry.ValueName, DeserializeRegistryValue(entry), entry.Kind);
+                }
+            }
+        }
+
         private void AppendLogEntryToWindow(string logEntryBefore, string logEntryAfter)
         {
             if (logWindow != null && !logWindow.IsDisposed)
@@ -356,7 +575,7 @@ namespace SecHex_GUI
         }
 
 
-        private void spoofall_Click(object sender, EventArgs e)
+        private async void spoofall_Click(object sender, EventArgs e)
         {
             bool registryEntriesExist = false;
 
@@ -364,6 +583,7 @@ namespace SecHex_GUI
             {
                 req_Click(sender, e);
                 registryEntriesExist = true;
+                CreateRestoreSnapshot(overwrite: false);
             }
             catch (Exception ex)
             {
@@ -372,7 +592,7 @@ namespace SecHex_GUI
 
             if (registryEntriesExist)
             {
-                disk_Click(sender, e);
+                await DiskAsync();
                 mac_Click(sender, e);
                 GUID_Click(sender, e);
                 winid_Click(sender, e);
@@ -419,6 +639,12 @@ namespace SecHex_GUI
 
         private async void disk_Click(object sender, EventArgs e)
         {
+            await DiskAsync();
+        }
+
+        private async Task DiskAsync()
+        {
+            await Task.Yield();
             try
             {
                 using (RegistryKey ScsiPorts = Registry.LocalMachine.OpenSubKey("HARDWARE\\DEVICEMAP\\Scsi"))
@@ -928,19 +1154,35 @@ namespace SecHex_GUI
         {
             try
             {
-                string programDirectory = AppDomain.CurrentDomain.BaseDirectory;
-                string backupFolder = Path.Combine(programDirectory, "Backup");
-                string backupPath = Path.Combine(backupFolder, "backup.reg");
-                Directory.CreateDirectory(backupFolder);
-                Process.Start("reg", $"export HKEY_LOCAL_MACHINE\\SYSTEM \"{backupPath}\" /y").WaitForExit();
-                Process.Start("reg", $"export HKEY_LOCAL_MACHINE\\HARDWARE \"{backupPath}\" /y").WaitForExit();
-                Process.Start("reg", $"export HKEY_LOCAL_MACHINE\\SOFTWARE \"{backupPath}\" /y").WaitForExit();
-
-                MessageBox.Show("Registry backup created successfully.", "Backup Successful", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                CreateRestoreSnapshot(overwrite: true);
+                MessageBox.Show("Restore snapshot created successfully.", "Backup Successful", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex)
             {
-                MessageBox.Show("An error occurred while creating the registry backup: " + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show("An error occurred while creating the restore snapshot: " + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private void restore_Click(object sender, EventArgs e)
+        {
+            DialogResult confirmation = MessageBox.Show(
+                "Restore all saved values from the last snapshot? The current spoofed values will be replaced.",
+                "Confirm restore", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+
+            if (confirmation != DialogResult.Yes)
+                return;
+
+            try
+            {
+                RestoreSnapshot();
+                File.Delete(SnapshotPath);
+                MessageBox.Show("System values restored successfully. A reboot may be required.",
+                    "Restore Successful", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("An error occurred while restoring the snapshot: " + ex.Message,
+                    "Restore Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 

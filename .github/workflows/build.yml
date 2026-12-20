@@ -1,0 +1,47 @@
+name: Build SecHex projects
+
+on:
+  push:
+    branches: [ "**" ]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 6
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 6.0.x
+
+      - name: Restore dependencies
+        run: dotnet restore SecHex-GUI/SecHex-GUI.sln
+
+      - name: Build GUI
+        run: dotnet build SecHex-GUI/SecHex-GUI.sln --configuration Release --no-restore
+
+      - name: Publish GUI
+        run: dotnet publish SecHex-GUI/SecHex-GUI/SecHex-GUI.csproj --configuration Release --no-restore --output artifacts/SecHex-GUI
+
+      - name: Restore command-line project
+        run: dotnet restore SecHex-CMDLINE/RPZ-HWID.sln
+
+      - name: Build command-line project
+        run: dotnet build SecHex-CMDLINE/RPZ-HWID.sln --configuration Release --no-restore
+
+      - name: Publish command-line project
+        run: dotnet publish SecHex-CMDLINE/RPZ-HWID/RPZ-HWID.csproj --configuration Release --no-restore --output artifacts/RPZ-HWID
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SecHex-build-${{ github.sha }}
+          path: artifacts
+          if-no-files-found: error
