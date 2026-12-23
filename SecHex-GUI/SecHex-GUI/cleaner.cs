@@ -1,11 +1,5 @@
 ﻿using Microsoft.Win32;
-using Siticone.Desktop.UI.WinForms;
 using System.Diagnostics;
-using System.Drawing.Drawing2D;
-using System.Net.NetworkInformation;
-using System.Security.Cryptography;
-using System.Text;
-using System.Net;
 using System.ServiceProcess;
 
 namespace SecHex_GUI
@@ -13,53 +7,51 @@ namespace SecHex_GUI
 
     public partial class south_africa : MetroFramework.Forms.MetroForm
     {
-        private System.Windows.Forms.Timer timer;
-        private float animationProgress = 0.0f;
-        private int steps = 200;
-        private Color startColor = Color.FromArgb(23, 23, 23);
-        private Color middleColor = Color.FromArgb(248, 248, 248);
-        private Color endColor = Color.FromArgb(23, 23, 23);
-        private Color currentColor;
-        private bool isDragging;
-        private Point offset;
-        private bool isAnimationRunning = false;
-        private Color previousColor;
-
         public south_africa()
         {
             InitializeComponent();
             SetStyle(ControlStyles.DoubleBuffer | ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true);
             UpdateStyles();
-
-            timer = new System.Windows.Forms.Timer();
-            timer.Interval = 340;
-
-
             this.DoubleBuffered = true;
-            timer.Start();
-
-            previousColor = currentColor;
         }
 
+        private static (int ExitCode, string Output, string Error) RunProcess(string fileName, string arguments)
+        {
+            ProcessStartInfo startInfo = new ProcessStartInfo(fileName)
+            {
+                Arguments = arguments,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
 
+            using Process process = new Process { StartInfo = startInfo };
+            process.Start();
 
-        // Functions 
+            Task<string> outputTask = process.StandardOutput.ReadToEndAsync();
+            Task<string> errorTask = process.StandardError.ReadToEndAsync();
+            process.WaitForExit();
+            Task.WaitAll(outputTask, errorTask);
+
+            return (process.ExitCode, outputTask.Result, errorTask.Result);
+        }
+
+        private static int RunCommand(string command, string arguments)
+        {
+            return RunProcess(command, arguments).ExitCode;
+        }
+
+        // Functions
         private void FlushDnsCache()
         {
             try
             {
-                Process process = new Process();
-                ProcessStartInfo startInfo = new ProcessStartInfo();
-
-                startInfo.FileName = "ipconfig";
-                startInfo.Arguments = "/flushdns";
-                startInfo.WindowStyle = ProcessWindowStyle.Hidden;
-
-                process.StartInfo = startInfo;
-                process.Start();
-                process.WaitForExit();
-
-                MessageBox.Show("DNS-Cache cleared.");
+                var result = RunProcess("ipconfig", "/flushdns");
+                if (result.ExitCode == 0)
+                    MessageBox.Show("DNS-Cache cleared.");
+                else
+                    MessageBox.Show("Error clearing DNS-Cache: " + result.Error.Trim());
             }
             catch (Exception ex)
             {
@@ -72,18 +64,35 @@ namespace SecHex_GUI
         {
             try
             {
-                Process process = new Process();
-                ProcessStartInfo startInfo = new ProcessStartInfo();
+                var listResult = RunProcess("wevtutil", "el");
+                if (listResult.ExitCode != 0)
+                {
+                    MessageBox.Show("Error reading Windows Logs: " + listResult.Error.Trim());
+                    return;
+                }
 
-                startInfo.FileName = "wevtutil";
-                startInfo.Arguments = "el";
-                startInfo.WindowStyle = ProcessWindowStyle.Hidden;
+                string[] logs = listResult.Output
+                    .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                    .Select(line => line.Trim())
+                    .Where(line => line.Length > 0)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
 
-                process.StartInfo = startInfo;
-                process.Start();
-                process.WaitForExit();
+                int cleared = 0;
+                int failed = 0;
+                foreach (string logName in logs)
+                {
+                    var clearResult = RunProcess("wevtutil", $"cl \"{logName}\"");
+                    if (clearResult.ExitCode == 0)
+                        cleared++;
+                    else
+                        failed++;
+                }
 
-                MessageBox.Show("Windows Logs cleared. ");
+                if (failed == 0)
+                    MessageBox.Show($"Windows Logs cleared ({cleared} log(s)).");
+                else
+                    MessageBox.Show($"Windows Logs cleared: {cleared}, failed: {failed}.");
             }
             catch (Exception ex)
             {
@@ -93,52 +102,62 @@ namespace SecHex_GUI
 
         private void ClearTemporaryCache()
         {
+            ClearDirectoryContents(Path.GetTempPath(), true, "Temporary cache cleared.");
+        }
+
+        private void ClearWindowsTempLol()
+        {
+            string windowsTempPath = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Temp");
+            ClearDirectoryContents(windowsTempPath, false, "Windows Temp folder cleared.");
+        }
+
+        private void ClearDirectoryContents(string folderPath, bool onlyOlderThanSevenDays, string successMessage)
+        {
             try
             {
-                string tempFolderPath = Path.GetTempPath();
-                DirectoryInfo tempDirectory = new DirectoryInfo(tempFolderPath);
+                DirectoryInfo tempDirectory = new DirectoryInfo(folderPath);
+                if (!tempDirectory.Exists)
+                {
+                    MessageBox.Show("Folder not found: " + folderPath);
+                    return;
+                }
 
                 DateTime thresholdDate = DateTime.Now.AddDays(-7);
+                int skipped = 0;
 
                 foreach (FileInfo file in tempDirectory.GetFiles())
                 {
-                    if (file.LastWriteTime < thresholdDate)
+                    try
                     {
-                        file.Delete();
+                        if (!onlyOlderThanSevenDays || file.LastWriteTime < thresholdDate)
+                            file.Delete();
+                    }
+                    catch (Exception ex)
+                    {
+                        skipped++;
+                        Debug.WriteLine($"Could not delete '{file.FullName}': {ex.Message}");
                     }
                 }
 
                 foreach (DirectoryInfo subDirectory in tempDirectory.GetDirectories())
                 {
-                    subDirectory.Delete(true);
+                    try
+                    {
+                        if (!onlyOlderThanSevenDays || subDirectory.LastWriteTime < thresholdDate)
+                            subDirectory.Delete(true);
+                    }
+                    catch (Exception ex)
+                    {
+                        skipped++;
+                        Debug.WriteLine($"Could not delete '{subDirectory.FullName}': {ex.Message}");
+                    }
                 }
 
-                MessageBox.Show("Temporary cache cleared.");
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show("Error: " + ex.Message);
-            }
-        }
-
-        private void ClearWindowsTempLol()
-        {
-            try
-            {
-                string tempFolderPath = Path.GetTempPath();
-                DirectoryInfo tempDirectory = new DirectoryInfo(tempFolderPath);
-
-                foreach (FileInfo file in tempDirectory.GetFiles())
-                {
-                    file.Delete();
-                }
-
-                foreach (DirectoryInfo subDirectory in tempDirectory.GetDirectories())
-                {
-                    subDirectory.Delete(true);
-                }
-
-                MessageBox.Show("Windows Temp folder cleared.");
+                if (skipped == 0)
+                    MessageBox.Show(successMessage);
+                else
+                    MessageBox.Show($"{successMessage} {skipped} item(s) skipped because they are in use.");
             }
             catch (Exception ex)
             {
@@ -150,18 +169,11 @@ namespace SecHex_GUI
         {
             try
             {
-                Process process = new Process();
-                ProcessStartInfo startInfo = new ProcessStartInfo();
-
-                startInfo.FileName = "netsh";
-                startInfo.Arguments = "int ip reset";
-                startInfo.WindowStyle = ProcessWindowStyle.Hidden;
-
-                process.StartInfo = startInfo;
-                process.Start();
-                process.WaitForExit();
-
-                MessageBox.Show("TCP/IP reset successful.");
+                var result = RunProcess("netsh", "int ip reset");
+                if (result.ExitCode == 0)
+                    MessageBox.Show("TCP/IP reset successful. A reboot may be required.");
+                else
+                    MessageBox.Show("Error resetting TCP/IP: " + result.Error.Trim());
             }
             catch (Exception ex)
             {
@@ -173,7 +185,9 @@ namespace SecHex_GUI
         {
             try
             {
-                string chromeCookiesPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Google\\Chrome\\User Data\\Default\\Cookies");
+                string chromeCookiesPath = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "Google", "Chrome", "User Data", "Default", "Cookies");
 
                 if (File.Exists(chromeCookiesPath))
                 {
@@ -195,31 +209,40 @@ namespace SecHex_GUI
         {
             try
             {
-                string firefoxCookiesPath = Path.Combine(
+                string firefoxProfilesPath = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                    "Mozilla\\Firefox\\Profiles");
+                    "Mozilla", "Firefox", "Profiles");
 
-                string[] profileFolders = Directory.GetDirectories(firefoxCookiesPath);
-
-                if (profileFolders.Length > 0)
+                if (!Directory.Exists(firefoxProfilesPath))
                 {
-                    string selectedProfileFolder = profileFolders[0];
+                    MessageBox.Show("No Firefox profiles found.");
+                    return;
+                }
 
-                    string cookiesFilePath = Path.Combine(selectedProfileFolder, "cookies.sqlite");
+                string[] profileFolders = Directory.GetDirectories(firefoxProfilesPath);
+                if (profileFolders.Length == 0)
+                {
+                    MessageBox.Show("No Firefox profiles found.");
+                    return;
+                }
 
-                    if (File.Exists(cookiesFilePath))
-                    {
-                        File.Delete(cookiesFilePath);
-                        MessageBox.Show("Firefox cookies cleared.");
-                    }
-                    else
-                    {
-                        MessageBox.Show("Firefox cookies not found.");
-                    }
+                string? selectedProfileFolder = FindDefaultFirefoxProfile(firefoxProfilesPath);
+                if (selectedProfileFolder == null || !Directory.Exists(selectedProfileFolder))
+                {
+                    selectedProfileFolder = profileFolders
+                        .OrderByDescending(folder => Directory.GetLastWriteTimeUtc(folder))
+                        .First();
+                }
+
+                string cookiesFilePath = Path.Combine(selectedProfileFolder, "cookies.sqlite");
+                if (File.Exists(cookiesFilePath))
+                {
+                    File.Delete(cookiesFilePath);
+                    MessageBox.Show("Firefox cookies cleared.");
                 }
                 else
                 {
-                    MessageBox.Show("No Firefox profiles found.");
+                    MessageBox.Show("Firefox cookies not found.");
                 }
             }
             catch (Exception ex)
@@ -228,9 +251,53 @@ namespace SecHex_GUI
             }
         }
 
-        // THANKS TO Starcharms -> github.com/starcharms
-        private void rstreset()
+        private static string? FindDefaultFirefoxProfile(string profilesPath)
         {
+            string parentDirectory = Directory.GetParent(profilesPath)?.FullName ?? profilesPath;
+            string iniPath = Path.Combine(parentDirectory, "profiles.ini");
+            if (!File.Exists(iniPath))
+                return null;
+
+            string? currentPath = null;
+            bool isDefault = false;
+            bool isRelative = true;
+
+            foreach (string rawLine in File.ReadAllLines(iniPath))
+            {
+                string line = rawLine.Trim();
+                if (line.StartsWith("[") && line.EndsWith("]"))
+                {
+                    if (isDefault && !string.IsNullOrEmpty(currentPath))
+                        return Path.GetFullPath(Path.Combine(isRelative ? profilesPath : parentDirectory, currentPath));
+
+                    currentPath = null;
+                    isDefault = false;
+                    isRelative = true;
+                }
+                else if (line.StartsWith("Path=", StringComparison.OrdinalIgnoreCase))
+                {
+                    currentPath = line.Substring("Path=".Length).Trim();
+                }
+                else if (line.StartsWith("Default=1", StringComparison.OrdinalIgnoreCase))
+                {
+                    isDefault = true;
+                }
+                else if (line.StartsWith("IsRelative=0", StringComparison.OrdinalIgnoreCase))
+                {
+                    isRelative = false;
+                }
+            }
+
+            if (isDefault && !string.IsNullOrEmpty(currentPath))
+                return Path.GetFullPath(Path.Combine(isRelative ? profilesPath : parentDirectory, currentPath));
+
+            return null;
+        }
+
+        // THANKS TO Starcharms -> github.com/starcharms
+        private async Task rstreset()
+        {
+            List<int> disabledAdapters = new List<int>();
             try
             {
                 RunCommand("reg", "add \"HKLM\\System\\CurrentControlSet\\Services\\BFE\" /v \"Start\" /t REG_DWORD /d \"2\" /f");
@@ -258,21 +325,17 @@ namespace SecHex_GUI
                 RunCommand("net", "start RmSvc");
                 RunCommand("net", "start Wcmsvc");
 
-                DisableNetworkAdapter(0);
-                DisableNetworkAdapter(1);
-                DisableNetworkAdapter(2);
-                DisableNetworkAdapter(3);
-                DisableNetworkAdapter(4);
-                DisableNetworkAdapter(5);
+                for (int index = 0; index < 6; index++)
+                {
+                    disabledAdapters.Add(index);
+                    DisableNetworkAdapter(index);
+                }
 
-                Thread.Sleep(6000);
+                await Task.Delay(6000);
 
-                EnableNetworkAdapter(0);
-                EnableNetworkAdapter(1);
-                EnableNetworkAdapter(2);
-                EnableNetworkAdapter(3);
-                EnableNetworkAdapter(4);
-                EnableNetworkAdapter(5);
+                foreach (int index in disabledAdapters)
+                    EnableNetworkAdapter(index);
+                disabledAdapters.Clear();
 
                 RunCommand("arp", "-d *");
                 RunCommand("route", "-f");
@@ -290,12 +353,17 @@ namespace SecHex_GUI
                 RunCommand("netsh", "int teredo reset all");
                 RunCommand("ipconfig", "/release");
                 RunCommand("ipconfig", "/flushdns");
-                RunCommand("ipconfig", "/flushdns");
-                RunCommand("ipconfig", "/flushdns");
                 RunCommand("ipconfig", "/renew");
             }
-            catch
-            { }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Error during connection reset: " + ex.Message);
+            }
+            finally
+            {
+                foreach (int index in disabledAdapters)
+                    EnableNetworkAdapter(index);
+            }
         }
 
         // THANKS TO Starcharms -> github.com/starcharms
@@ -304,29 +372,22 @@ namespace SecHex_GUI
         {
             try
             {
-                KillProcess("epicgameslauncher.exe");
-                KillProcess("FortniteClient-Win64-Shipping_EAC.exe");
-                KillProcess("FortniteClient-Win64-Shipping.exe");
-                KillProcess("FortniteClient-Win64-Shipping_BE.exe");
-                KillProcess("FortniteLauncher.exe");
-                KillProcess("EpicGamesLauncher.exe");
-                KillProcess("FortniteClient-Win64-Shipping.exe");
-                KillProcess("EpicGamesLauncher.exe");
-                KillProcess("EasyAntiCheat_Setup.exe");
-                KillProcess("FortniteLauncher.exe");
-                KillProcess("EpicWebHelper.exe");
-                KillProcess("FortniteClient-Win64-Shipping.exe");
-                KillProcess("EasyAntiCheat.exe");
-                KillProcess("BEService_x64.exe");
-                KillProcess("EpicGamesLauncher.exe");
-                KillProcess("FortniteClient-Win64-Shipping_BE.exe");
-                KillProcess("FortniteClient-Win64-Shipping_EAC.exe");
-                KillProcess("EasyAntiCheat.exe");
-                KillProcess("dnf.exe");
-                KillProcess("DNF.exe");
-                KillProcess("BattleEye.exe");
-                KillProcess("BEService.exe");
-                KillProcess("BEServices.exe");
+                KillProcesses(new[]
+                {
+                    "epicgameslauncher.exe",
+                    "FortniteClient-Win64-Shipping_EAC.exe",
+                    "FortniteClient-Win64-Shipping.exe",
+                    "FortniteClient-Win64-Shipping_BE.exe",
+                    "FortniteLauncher.exe",
+                    "EasyAntiCheat_Setup.exe",
+                    "EasyAntiCheat.exe",
+                    "EpicWebHelper.exe",
+                    "BEService_x64.exe",
+                    "dnf.exe",
+                    "BattleEye.exe",
+                    "BEService.exe",
+                    "BEServices.exe"
+                });
                 StopService("BEService");
                 StopService("EasyAntiCheat");
 
@@ -344,42 +405,38 @@ namespace SecHex_GUI
         {
             try
             {
-                KillProcess("FiveM.exe");
-                KillProcess("FiveM_b2802_DumpServer.exe");
-                KillProcess("FiveM_b2802_GTAProcess.exe");
-                KillProcess("FiveM_ChromeBrowser.exe");
-                KillProcess("FiveM_ROSLauncher.exe");
-                KillProcess("FiveM_FiveM_ROSService.exe");
-                KillProcess("Steam.exe");
-                KillProcess("steam.exe");
-                KillProcess("EpicGamesLauncher.exe");
-                KillProcess("EpicGamesLauncher.exe");
-                KillProcess("EpicWebHelper.exe");
-                KillProcess("EpicGamesLauncher.exe");
-                KillProcess("smartscreen.exe");
-                KillProcess("dnf.exe");
-                KillProcess("DNF.exe");
-                KillProcess("CrossProxy.exe");
-                KillProcess("tensafe_1.exe");
-                KillProcess("TenSafe_1.exe");
-                KillProcess("tensafe_2.exe");
-                KillProcess("tencentdl.exe");
-                KillProcess("TenioDL.exe");
-                KillProcess("uishell.exe");
-                KillProcess("BackgroundDownloader.exe");
-                KillProcess("conime.exe");
-                KillProcess("QQDL.EXE");
-                KillProcess("qqlogin.exe");
-                KillProcess("dnfchina.exe");
-                KillProcess("dnfchinatest.exe");
-                KillProcess("dnf.exe");
-                KillProcess("txplatform.exe");
-                KillProcess("TXPlatform.exe");
-                KillProcess("Launcher.exe");
-                KillProcess("LauncherPatcher.exe");
-                KillProcess("SocialClubHelper.exe");
-                KillProcess("RockstarErrorHandler.exe");
-                KillProcess("RockstarService.exe");
+                KillProcesses(new[]
+                {
+                    "FiveM.exe",
+                    "FiveM_b2802_DumpServer.exe",
+                    "FiveM_b2802_GTAProcess.exe",
+                    "FiveM_ChromeBrowser.exe",
+                    "FiveM_ROSLauncher.exe",
+                    "FiveM_FiveM_ROSService.exe",
+                    "Steam.exe",
+                    "EpicGamesLauncher.exe",
+                    "EpicWebHelper.exe",
+                    "smartscreen.exe",
+                    "dnf.exe",
+                    "CrossProxy.exe",
+                    "tensafe_1.exe",
+                    "tensafe_2.exe",
+                    "tencentdl.exe",
+                    "TenioDL.exe",
+                    "uishell.exe",
+                    "BackgroundDownloader.exe",
+                    "conime.exe",
+                    "QQDL.EXE",
+                    "qqlogin.exe",
+                    "dnfchina.exe",
+                    "dnfchinatest.exe",
+                    "txplatform.exe",
+                    "Launcher.exe",
+                    "LauncherPatcher.exe",
+                    "SocialClubHelper.exe",
+                    "RockstarErrorHandler.exe",
+                    "RockstarService.exe"
+                });
                 StopService("Steam");
                 StopService("Rockstar Games");
                 StopService("FiveM");
@@ -396,122 +453,115 @@ namespace SecHex_GUI
         {
             try
             {
-                KillProcess("EasyAntiCheat_Setup.exe");
-                KillProcess("EasyAntiCheat.exe");
-                KillProcess("BEService_x64.exe");
-                KillProcess("smartscreen.exe");
-                KillProcess("EasyAntiCheat.exe");
-                KillProcess("dnf.exe");
-                KillProcess("DNF.exe");
-                KillProcess("CrossProxy.exe");
-                KillProcess("tensafe_1.exe");
-                KillProcess("TenSafe_1.exe");
-                KillProcess("tensafe_2.exe");
-                KillProcess("tencentdl.exe");
-                KillProcess("TenioDL.exe");
-                KillProcess("uishell.exe");
-                KillProcess("BackgroundDownloader.exe");
-                KillProcess("conime.exe");
-                KillProcess("QQDL.EXE");
-                KillProcess("qqlogin.exe");
-                KillProcess("dnfchina.exe");
-                KillProcess("dnfchinatest.exe");
-                KillProcess("dnf.exe");
-                KillProcess("txplatform.exe");
-                KillProcess("TXPlatform.exe");
-                KillProcess("Launcher.exe");
-                KillProcess("LauncherPatcher.exe");
-                KillProcess("OriginWebHelperService.exe");
-                KillProcess("Origin.exe");
-                KillProcess("OriginClientService.exe");
-                KillProcess("OriginER.exe");
-                KillProcess("OriginThinSetupInternal.exe");
-                KillProcess("OriginLegacyCLI.exe");
-                KillProcess("Agent.exe");
-                KillProcess("Client.exe");
-                KillProcess("BattleEye.exe");
-                KillProcess("BEService.exe");
-                KillProcess("BEServices.exe");
+                KillProcesses(new[]
+                {
+                    "EasyAntiCheat_Setup.exe",
+                    "EasyAntiCheat.exe",
+                    "BEService_x64.exe",
+                    "smartscreen.exe",
+                    "dnf.exe",
+                    "CrossProxy.exe",
+                    "tensafe_1.exe",
+                    "tensafe_2.exe",
+                    "tencentdl.exe",
+                    "TenioDL.exe",
+                    "uishell.exe",
+                    "BackgroundDownloader.exe",
+                    "conime.exe",
+                    "QQDL.EXE",
+                    "qqlogin.exe",
+                    "dnfchina.exe",
+                    "dnfchinatest.exe",
+                    "txplatform.exe",
+                    "Launcher.exe",
+                    "LauncherPatcher.exe",
+                    "OriginWebHelperService.exe",
+                    "Origin.exe",
+                    "OriginClientService.exe",
+                    "OriginER.exe",
+                    "OriginThinSetupInternal.exe",
+                    "OriginLegacyCLI.exe",
+                    "Agent.exe",
+                    "Client.exe",
+                    "BattleEye.exe",
+                    "BEService.exe",
+                    "BEServices.exe"
+                });
                 StopService("BEService");
                 StopService("EasyAntiCheat");
                 StopService("PunkBuster");
                 StopService("Vanguard");
                 StopService("ricocheat");
+
+                MessageBox.Show("Valorant ANTI Cheat successfully terminated.");
             }
             catch (Exception ex)
             {
                 MessageBox.Show("Error: " + ex.Message);
-            }
-            finally
-            {
-                MessageBox.Show("Valorant ANTI Cheat successfully terminated.");
             }
         }
 
 
         // THANKS TO Starcharms -> github.com/starcharms
 
-
-        // Currently updating...
         private int directoriesDeleted = 0;
+        private int deleteFailures = 0;
+
         private void CleanAnticheatTraces()
         {
             try
             {
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "documents\\Call of Duty Modern Warfare"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Battle.net"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Blizzard Entertainment"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Battle.net"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Battle.net"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Blizzard Entertainment"));
+                string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+                string commonAppData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+                string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+                string programFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
 
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Documents\\Call of Duty Black Ops Cold War\\report"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Documents\\Call of Duty Black Ops Cold War"));
+                string[] directories =
+                {
+                    Path.Combine(userProfile, "Documents", "Call of Duty Modern Warfare"),
+                    Path.Combine(userProfile, "Documents", "Call of Duty Black Ops Cold War"),
+                    Path.Combine(localAppData, "Battle.net"),
+                    Path.Combine(localAppData, "Blizzard Entertainment"),
+                    Path.Combine(appData, "Battle.net"),
+                    Path.Combine(commonAppData, "Battle.net"),
+                    Path.Combine(commonAppData, "Blizzard Entertainment"),
+                    Path.Combine(programFiles, "Battle.net"),
+                    Path.Combine(programFilesX86, "Blizzard Entertainment")
+                };
 
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Battle.net\\BrowserCache"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Battle.net\\BrowserCache\\GPUCache"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Battle.net\\BrowserCache\\GPUCache\\data_0.dcache"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Battle.net\\BrowserCache\\GPUCache\\data_1.dcache"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Battle.net\\BrowserCache\\GPUCache\\data_2.dcache"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Battle.net\\BrowserCache\\GPUCache\\data_3.dcache"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Battle.net\\BrowserCache\\GPUCache\\f_000001.dcache"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Battle.net\\BrowserCache\\GPUCache\\index.dcache"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Battle.net\\BrowserCache\\Cache\\index"));
+                string[] registryKeys =
+                {
+                    @"SOFTWARE\WOW6432Node\EasyAntiCheat",
+                    @"SYSTEM\ControlSet001\Services\EasyAntiCheat"
+                };
 
-                //thats boring to code. hust.
+                directoriesDeleted = 0;
+                deleteFailures = 0;
 
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Battle.net\\BrowserCache\\GPUCache\\data_0"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Battle.net\\BrowserCache\\GPUCache\\data_1"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Battle.net\\BrowserCache\\GPUCache\\data_2"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Battle.net\\BrowserCache\\GPUCache\\data_3"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Battle.net\\BrowserCache\\GPUCache\\f_000001"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Battle.net\\BrowserCache\\GPUCache\\index"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Battle.net\\BrowserCache\\Cache\\index.dcache"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Battle.net\\BrowserCache\\Cache\\data_0.dcache"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Battle.net\\BrowserCache\\Cache\\data_1.dcache"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Battle.net\\BrowserCache\\Cache\\data_2.dcache"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Battle.net\\BrowserCache\\Cache\\data_3.dcache"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Battle.net\\BrowserCache\\Cache\\data_0"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Battle.net\\BrowserCache\\Cache\\data_1"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Battle.net\\BrowserCache\\Cache\\data_2"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Battle.net\\BrowserCache\\Cache\\data_3"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Battle.net\\Cache"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Battle.net\\Logs"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Battle.net\\WidevineCdm"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Battle.net\\CachedData"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Blizzard Entertainment"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Roaming\\Battle.net"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Battle.net"));
-                DeleteDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Blizzard Entertainment"));
+                foreach (string directory in directories.Distinct(StringComparer.OrdinalIgnoreCase))
+                    DeleteDirectory(directory);
 
-                DeleteRegistryKey("SOFTWARE\\WOW6432Node\\EasyAntiCheat");
-                DeleteRegistryKey("SYSTEM\\ControlSet001\\Services\\EasyAntiCheat");
-                DeleteRegistryKey("SYSTEM\\ControlSet001\\Services\\EasyAntiCheat\\Security");
-                DeleteRegistryKey("SOFTWARE\\WOW6432Node\\EasyAntiCheat");
-                DeleteRegistryKey("SYSTEM\\ControlSet001\\Services\\EasyAntiCheat");
-                DeleteRegistryKey("SOFTWARE\\WOW6432Node\\EasyAntiCheat");
+                foreach (string registryKey in registryKeys)
+                {
+                    try
+                    {
+                        DeleteRegistryKey(registryKey);
+                    }
+                    catch (Exception ex)
+                    {
+                        deleteFailures++;
+                        Debug.WriteLine($"Error deleting registry key '{registryKey}': {ex.Message}");
+                    }
+                }
 
-                MessageBox.Show("All Anti-Cheat traces have been successfully deleted!");
+                string message = $"Anti-Cheat trace cleanup finished. ({directoriesDeleted} item(s) removed";
+                if (deleteFailures > 0)
+                    message += $", {deleteFailures} failed";
+                message += ")";
+                MessageBox.Show(message, "Spoofy [Open Source]", MessageBoxButtons.OK,
+                    deleteFailures > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
             }
             catch (Exception ex)
             {
@@ -548,9 +598,25 @@ namespace SecHex_GUI
         {
             try
             {
-                string IODJwadsioamvdosas = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Discord", "app-1.0.9015", "modules", "discord_rpc-1");
-                string dwaNIOdsmadiowaios = "SecHex_Was_Here";
-                RenameDir(IODJwadsioamvdosas, dwaNIOdsmadiowaios);
+                string discordRoot = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Discord");
+                string? modulePath = Directory.Exists(discordRoot)
+                    ? Directory.GetDirectories(discordRoot, "app-*")
+                        .Select(appDirectory => Path.Combine(appDirectory, "modules", "discord_rpc-1"))
+                        .Where(Directory.Exists)
+                        .OrderByDescending(path => Directory.GetLastWriteTimeUtc(path))
+                        .FirstOrDefault()
+                    : null;
+
+                if (modulePath == null)
+                {
+                    ShowNotification("Discord RPC module not found.", NotificationType.Error);
+                    return;
+                }
+
+                if (!RenameDir(modulePath, "SecHex_Was_Here"))
+                    return;
+
                 MessageBox.Show("Discord successfully terminated.");
             }
             catch (Exception ex)
@@ -561,21 +627,28 @@ namespace SecHex_GUI
 
         // THANKS TO Starcharms -> github.com/starcharms
 
-
-
-        private void RenameDir(string IODJwadsioamvdosas, string dwaNIOdsmadiowaios)
+        private bool RenameDir(string sourcePath, string newName)
         {
             try
             {
-                if (Directory.Exists(IODJwadsioamvdosas))
+                if (!Directory.Exists(sourcePath))
                 {
-                    string DIWAJNEWNDOWAS = Path.Combine(Path.GetDirectoryName(IODJwadsioamvdosas), dwaNIOdsmadiowaios);
-                    Directory.Move(IODJwadsioamvdosas, DIWAJNEWNDOWAS);
+                    ShowNotification("Discord RPC module not found.", NotificationType.Error);
+                    return false;
                 }
+
+                string parentDirectory = Path.GetDirectoryName(sourcePath) ?? string.Empty;
+                string destination = Path.Combine(parentDirectory, newName);
+                if (Directory.Exists(destination))
+                    Directory.Delete(destination, true);
+
+                Directory.Move(sourcePath, destination);
+                return true;
             }
             catch (Exception ex)
             {
                 ShowNotification("An error occurred while unlinking discord: " + ex.Message, NotificationType.Error);
+                return false;
             }
         }
 
@@ -586,8 +659,8 @@ namespace SecHex_GUI
 
         private static void StopAndDeleteService(string serviceName)
         {
-            RunCommand("sc", $"stop {serviceName}");
-            RunCommand("sc", $"delete {serviceName}");
+            RunCommand("sc", $"stop \"{serviceName}\"");
+            RunCommand("sc", $"delete \"{serviceName}\"");
         }
 
         private static void ModifyHosts(string domain, string ipAddress)
@@ -595,85 +668,103 @@ namespace SecHex_GUI
             string hostsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "drivers", "etc", "hosts");
             string lineToAdd = $"{ipAddress} {domain}";
 
-            File.AppendAllText(hostsPath, lineToAdd + Environment.NewLine);
+            string[] lines = File.Exists(hostsPath) ? File.ReadAllLines(hostsPath) : Array.Empty<string>();
+            foreach (string line in lines)
+            {
+                string content = line;
+                int commentIndex = content.IndexOf('#');
+                if (commentIndex >= 0)
+                    content = content.Substring(0, commentIndex);
+
+                string[] parts = content.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length >= 2 &&
+                    parts.Skip(1).Any(existingDomain => existingDomain.Equals(domain, StringComparison.OrdinalIgnoreCase)))
+                    return;
+            }
+
+            string prefix = string.Empty;
+            if (File.Exists(hostsPath))
+            {
+                string contents = File.ReadAllText(hostsPath);
+                if (contents.Length > 0 && !contents.EndsWith("\n", StringComparison.Ordinal))
+                    prefix = Environment.NewLine;
+            }
+
+            File.AppendAllText(hostsPath, prefix + lineToAdd + Environment.NewLine);
         }
 
         private static void ShellTankstelle(string command)
         {
-            var processInfo = new ProcessStartInfo("powershell.exe")
+            var result = RunProcess(
+                "powershell.exe",
+                $"-ExecutionPolicy Bypass -NoProfile -Command \"{command}\"");
+
+            if (!string.IsNullOrWhiteSpace(result.Error))
+                throw new Exception("PowerShell Error: " + result.Error);
+
+            if (result.ExitCode != 0)
+                throw new Exception("PowerShell failed with exit code " + result.ExitCode);
+        }
+
+        private static void DisableNetworkAdapter(int index)
+        {
+            RunCommand("wmic", $"path win32_networkadapter where index={index} call disable");
+        }
+
+        private static void EnableNetworkAdapter(int index)
+        {
+            RunCommand("wmic", $"path win32_networkadapter where index={index} call enable");
+        }
+
+        private static void KillProcesses(IEnumerable<string> processNames)
+        {
+            foreach (string processName in processNames.Distinct(StringComparer.OrdinalIgnoreCase))
+                KillProcess(processName);
+        }
+
+        // Kill a specific Windows task
+        private static void KillProcess(string processName)
+        {
+            string name = processName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                ? processName.Substring(0, processName.Length - 4)
+                : processName;
+
+            foreach (Process process in Process.GetProcessesByName(name))
             {
-                RedirectStandardError = true,
-                RedirectStandardOutput = true,
-                CreateNoWindow = true,
-                UseShellExecute = false,
-                Arguments = $"-ExecutionPolicy Bypass -NoProfile -Command \"{command}\""
-            };
-
-            using (var process = new Process())
-            {
-                process.StartInfo = processInfo;
-                process.Start();
-
-                process.WaitForExit();
-
-                string output = process.StandardOutput.ReadToEnd();
-                string error = process.StandardError.ReadToEnd();
-
-                if (!string.IsNullOrEmpty(error))
+                try
                 {
-                    throw new Exception("PowerShell Error: " + error);
+                    process.Kill();
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"Could not kill process '{processName}': {ex.Message}");
+                }
+                finally
+                {
+                    process.Dispose();
                 }
             }
         }
 
-        static void DisableNetworkAdapter(int index)
+        private static void StopService(string serviceName)
         {
-            string command = $"wmic path win32_networkadapter where index={index} call disable";
-            RunCommand("cmd", $"/c {command}");
-        }
-
-        static void EnableNetworkAdapter(int index)
-        {
-            string command = $"wmic path win32_networkadapter where index={index} call enable";
-            RunCommand("cmd", $"/c {command}");
-        }
-
-        static void RunCommand(string command, string arguments)
-        {
-            ProcessStartInfo startInfo = new ProcessStartInfo(command);
-            startInfo.Arguments = arguments;
-            startInfo.RedirectStandardOutput = true;
-            startInfo.RedirectStandardError = true;
-            startInfo.UseShellExecute = false;
-            startInfo.CreateNoWindow = true;
-
-            Process process = new Process();
-            process.StartInfo = startInfo;
-            process.Start();
-
-            string output = process.StandardOutput.ReadToEnd();
-            string error = process.StandardError.ReadToEnd();
-
-            process.WaitForExit();
-        }
-
-
-        // Kill a specifg Windows Task
-        static void KillProcess(string processName)
-        {
-            Process[] processes = Process.GetProcessesByName(processName);
-            foreach (Process process in processes)
+            try
             {
-                process.Kill();
+                using ServiceController service = new ServiceController(serviceName);
+                if (service.Status == ServiceControllerStatus.Running)
+                {
+                    service.Stop();
+                    service.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(10));
+                }
             }
-        }
-        static void StopService(string serviceName)
-        {
-            ServiceController service = new ServiceController(serviceName);
-            if (service.Status == ServiceControllerStatus.Running)
+            catch (InvalidOperationException)
             {
-                service.Stop();
-                service.WaitForStatus(ServiceControllerStatus.Stopped);
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+            }
+            catch (System.TimeoutException)
+            {
             }
         }
 
@@ -681,6 +772,13 @@ namespace SecHex_GUI
         {
             try
             {
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                    directoriesDeleted++;
+                    return;
+                }
+
                 if (Directory.Exists(path))
                 {
                     Directory.Delete(path, true);
@@ -689,29 +787,24 @@ namespace SecHex_GUI
             }
             catch (Exception ex)
             {
-                MessageBox.Show($"Error deleting directory '{path}': {ex.Message}");
+                deleteFailures++;
+                Debug.WriteLine($"Error deleting '{path}': {ex.Message}");
             }
         }
 
         private void DeleteRegistryKey(string keyPath)
         {
-            using (RegistryKey key = Registry.LocalMachine.OpenSubKey(keyPath, true))
-            {
-                if (key != null)
-                {
-                    foreach (string subKeyName in key.GetSubKeyNames())
-                    {
-                        key.DeleteSubKeyTree(subKeyName);
-                    }
-                    Registry.LocalMachine.DeleteSubKey(keyPath, false);
-                }
-            }
+            string normalizedPath = keyPath.StartsWith("HKLM\\", StringComparison.OrdinalIgnoreCase)
+                ? keyPath.Substring("HKLM\\".Length)
+                : keyPath;
+            Registry.LocalMachine.DeleteSubKeyTree(normalizedPath, false);
         }
 
         private void ShowNotification(string message, NotificationType type)
         {
             MessageBox.Show(message, "Spoofy [Open Source]", MessageBoxButtons.OK, GetNotificationIcon(type));
         }
+
         private MessageBoxIcon GetNotificationIcon(NotificationType type)
         {
             switch (type)
@@ -742,19 +835,18 @@ namespace SecHex_GUI
         private bool isWinTempCheckboxChecked = false;
         private bool isTcpCheckboxChecked = false;
         private bool isCookieCheckboxChecked = false;
-        private bool isDocsCheckboxChecked = false;
         private bool isrstconnectCheckBoxChecked = false;
         private bool isFirefoxCookieResetChecked = false;
 
 
-        // Anti Cheat Terminator 
+        // Anti Cheat Terminator
         private bool isfortniteChecked = false;
         private bool isfivemChecked = false;
         private bool isValorantChecked = false;
         private bool isAntiCheatTracerChecked = false;
 
 
-        //Unlink Functions
+        // Unlink Functions
         private bool isXboxChecked = false;
         private bool isDiscordChecked = false;
 
@@ -776,7 +868,6 @@ namespace SecHex_GUI
         private void windowslogs_CheckedChanged(object sender, EventArgs e)
         {
             isWinLogCheckboxChecked = windowslogs.Checked;
-
         }
 
         private void tempfi_CheckedChanged(object sender, EventArgs e)
@@ -816,6 +907,7 @@ namespace SecHex_GUI
         {
             isValorantChecked = valorant.Checked;
         }
+
         private void antishittracer_CheckedChanged(object sender, EventArgs e)
         {
             isAntiCheatTracerChecked = antishittracer.Checked;
@@ -829,84 +921,78 @@ namespace SecHex_GUI
         {
             isXboxChecked = unlinkxbox.Checked;
         }
+
         private void unlinkdc_CheckedChanged(object sender, EventArgs e)
         {
             isDiscordChecked = unlinkdc.Checked;
         }
 
 
-        private void spoofall_Click(object sender, EventArgs e)
+        private async void spoofall_Click(object sender, EventArgs e)
         {
-            if (isDnsCheckboxChecked)
+            bool anySelected =
+                isDnsCheckboxChecked || isWinLogCheckboxChecked || isTempClearCheckboxChecked ||
+                isWinTempCheckboxChecked || isTcpCheckboxChecked || isCookieCheckboxChecked ||
+                isFirefoxCookieResetChecked || isrstconnectCheckBoxChecked || isfortniteChecked ||
+                isfivemChecked || isValorantChecked || isAntiCheatTracerChecked || isXboxChecked ||
+                isDiscordChecked;
+
+            if (!anySelected)
             {
-                FlushDnsCache();
+                MessageBox.Show("Select at least one option.");
+                return;
             }
+
+            DialogResult confirmation = MessageBox.Show(
+                "Selected actions can delete files and change system and network settings. Continue?",
+                "Confirm cleaning",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning);
+
+            if (confirmation != DialogResult.Yes)
+                return;
+
+            if (isDnsCheckboxChecked)
+                FlushDnsCache();
 
             if (isWinLogCheckboxChecked)
-            {
                 ClearWindowsLogs();
-            }
 
             if (isTempClearCheckboxChecked)
-            {
                 ClearTemporaryCache();
-            }
 
             if (isWinTempCheckboxChecked)
-            {
                 ClearWindowsTempLol();
-            }
 
             if (isTcpCheckboxChecked)
-            {
                 TcpRst();
-            }
 
             if (isCookieCheckboxChecked)
-            {
                 CookieRst();
-            }
-
-            if (isrstconnectCheckBoxChecked)
-            {
-                rstreset();
-            }
 
             if (isFirefoxCookieResetChecked)
-            {
                 FirefoxCookieReset();
-            }
+
+            if (isrstconnectCheckBoxChecked)
+                await rstreset();
 
             if (isfortniteChecked)
-            {
                 Fortnite();
-            }
 
             if (isfivemChecked)
-            {
                 FiveM();
-            }
 
             if (isValorantChecked)
-            {
                 Valoranto();
-            }
 
             if (isAntiCheatTracerChecked)
-            {
                 CleanAnticheatTraces();
-            }
 
             if (isXboxChecked)
-            {
                 UnlinkXbox();
-            }
 
             if (isDiscordChecked)
-            {
                 UnlinkDiscord();
-            }
-
         }
 
         private void south_africa_Load(object sender, EventArgs e)
