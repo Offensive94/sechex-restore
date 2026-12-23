@@ -1,32 +1,26 @@
-using Microsoft.Win32;
+﻿using Microsoft.Win32;
+using MetroFramework.Controls;
 using Siticone.Desktop.UI.WinForms;
 using System.Diagnostics;
-using System.Drawing.Drawing2D;
+using System.Globalization;
 using System.Net.NetworkInformation;
-using System.Security.Cryptography;
-using System.Text;
-using System.Runtime.InteropServices;
-using MetroFramework.Controls;
-using Microsoft.Toolkit.Uwp.Notifications;
 using System.Media;
+using System.Security;
+using System.Text;
 using System.Text.Json;
 
 namespace SecHex_GUI
 {
     public partial class Spoofy : MetroFramework.Forms.MetroForm
     {
-        private System.Windows.Forms.Timer timer;
         private bool isAnimationRunning = false;
+        private int animationVersion = 0;
+        private readonly SemaphoreSlim notificationLock = new SemaphoreSlim(1, 1);
 
         public Spoofy()
         {
             InitializeComponent();
-
-            timer = new System.Windows.Forms.Timer();
-            timer.Interval = 100;
-
             this.DoubleBuffered = true;
-            timer.Start();
         }
 
 
@@ -36,6 +30,7 @@ namespace SecHex_GUI
                 return;
 
             isAnimationRunning = true;
+            int version = ++animationVersion;
 
             float hue = 0;
             float saturation = 1;
@@ -44,53 +39,66 @@ namespace SecHex_GUI
             int animationSteps = 100;
             float colorSpeed = 0.2f;
 
-            while (isAnimationRunning)
+            try
             {
-                for (int i = 0; i <= animationSteps; i++)
+                while (isAnimationRunning && version == animationVersion)
                 {
-                    if (!isAnimationRunning)
-                        break;
-
-                    float progress = (float)i / animationSteps;
-                    float currentHue = hue + progress * 360 * colorSpeed;
-                    Color currentColor = ColorFromHsv(currentHue, saturation, value);
-
-                    foreach (SiticoneButton button in buttons)
+                    for (int i = 0; i <= animationSteps; i++)
                     {
-                        button.BorderThickness = 1;
-                        button.BorderColor = currentColor;
+                        if (!isAnimationRunning || version != animationVersion || IsDisposed)
+                            return;
+
+                        float progress = (float)i / animationSteps;
+                        float currentHue = hue + progress * 360 * colorSpeed;
+                        Color currentColor = ColorFromHsv(currentHue, saturation, value);
+
+                        foreach (SiticoneButton button in buttons)
+                        {
+                            if (button.IsDisposed)
+                                continue;
+                            button.BorderThickness = 1;
+                            button.BorderColor = currentColor;
+                        }
+
+                        await Task.Delay((int)(animationDuration / (animationSteps * colorSpeed)));
                     }
 
-                    await Task.Delay((int)(animationDuration / (animationSteps * colorSpeed)));
-                }
-
-                if (!isAnimationRunning)
-                    break;
-
-                Color startColor = ColorFromHsv(hue + 360 * colorSpeed, saturation, value);
-                Color endColor = Color.Red;
-
-                for (int i = 0; i <= animationSteps; i++)
-                {
-                    if (!isAnimationRunning)
+                    if (!isAnimationRunning || version != animationVersion)
                         break;
 
-                    float progress = (float)i / animationSteps;
-                    Color currentColor = InterpolateColor(startColor, endColor, progress);
+                    Color startColor = ColorFromHsv(hue + 360 * colorSpeed, saturation, value);
+                    Color endColor = Color.Red;
 
-                    foreach (SiticoneButton button in buttons)
+                    for (int i = 0; i <= animationSteps; i++)
                     {
-                        button.BorderThickness = 1;
-                        button.BorderColor = currentColor;
-                    }
+                        if (!isAnimationRunning || version != animationVersion || IsDisposed)
+                            return;
 
-                    await Task.Delay((int)(animationDuration / (animationSteps * colorSpeed)));
+                        float progress = (float)i / animationSteps;
+                        Color currentColor = InterpolateColor(startColor, endColor, progress);
+
+                        foreach (SiticoneButton button in buttons)
+                        {
+                            if (button.IsDisposed)
+                                continue;
+                            button.BorderThickness = 1;
+                            button.BorderColor = currentColor;
+                        }
+
+                        await Task.Delay((int)(animationDuration / (animationSteps * colorSpeed)));
+                    }
                 }
+            }
+            finally
+            {
+                if (version == animationVersion)
+                    isAnimationRunning = false;
             }
         }
 
         private Color ColorFromHsv(float hue, float saturation, float value)
         {
+            hue = ((hue % 360f) + 360f) % 360f;
             int rgbMax = 255;
             float chroma = value * saturation;
             float huePrime = hue / 60f;
@@ -150,10 +158,12 @@ namespace SecHex_GUI
         private void StopButtonAnimation(params SiticoneButton[] buttons)
         {
             isAnimationRunning = false;
-            timer.Stop();
+            animationVersion++;
 
             foreach (SiticoneButton button in buttons)
             {
+                if (button.IsDisposed)
+                    continue;
 
                 button.BorderThickness = 1;
                 button.BorderColor = Color.White;
@@ -161,14 +171,13 @@ namespace SecHex_GUI
         }
 
         private bool isAfricaToggleOn = false;
-        private south_africa WindowSouthAfrica;
-        private logs logWindow;
+        private south_africa? WindowSouthAfrica;
+        private logs? logWindow;
 
         private void OpenAfrica()
         {
             if (WindowSouthAfrica == null || WindowSouthAfrica.IsDisposed)
             {
-                Console.WriteLine("OpenAfrica() called");
                 WindowSouthAfrica = new south_africa();
                 WindowSouthAfrica.Show();
             }
@@ -209,18 +218,22 @@ namespace SecHex_GUI
             }
         }
 
+        private static readonly string DataDirectory = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SecHex");
+        private static string LogsDirectory => Path.Combine(DataDirectory, "Logs");
+        private static string SnapshotPath => Path.Combine(DataDirectory, "Backup", "restore-snapshot.json");
+
         private void SaveLogs(string id, string logBefore, string logAfter)
         {
-            string logsFolderPath = Path.Combine(Application.StartupPath, "Logs");
-            if (!Directory.Exists(logsFolderPath))
-                Directory.CreateDirectory(logsFolderPath);
+            Directory.CreateDirectory(LogsDirectory);
 
-            string logFileName = Path.Combine(logsFolderPath, $"{DateTime.Now:yyyy-MM-dd_HH-mm-ss}.txt");
-            string logEntryBefore = $"{DateTime.Now:HH:mm:ss}: ID {id} -  {logBefore} (Before)";
-            string logEntryAfter = $"{DateTime.Now:HH:mm:ss}: ID {id} -  {logAfter} (After)";
+            DateTime now = DateTime.Now;
+            string logFileName = Path.Combine(LogsDirectory, $"{now:yyyy-MM-dd_HH-mm-ss}.txt");
+            string timestamp = now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+            string logEntryBefore = $"{timestamp}: ID {id} -  {logBefore} (Before)";
+            string logEntryAfter = $"{timestamp}: ID {id} -  {logAfter} (After)";
 
-            File.AppendAllText(logFileName, logEntryBefore + Environment.NewLine);
-            File.AppendAllText(logFileName, logEntryAfter + Environment.NewLine);
+            File.AppendAllText(logFileName, logEntryBefore + Environment.NewLine + logEntryAfter + Environment.NewLine);
 
             AppendLogEntryToWindow(logEntryBefore, logEntryAfter);
         }
@@ -242,7 +255,114 @@ namespace SecHex_GUI
             public string? Data { get; set; }
         }
 
-        private string SnapshotPath => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Backup", "restore-snapshot.json");
+        private static readonly HashSet<string> RunMruValues = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "MRU0", "MRU1", "MRU2", "MRU3", "MRU4"
+        };
+
+        private static readonly HashSet<string> ScsiValues = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "DeviceIdentifierPage", "Identifier", "InquiryData", "SerialNumber"
+        };
+
+        private static readonly Dictionary<string, HashSet<string>> FixedSnapshotValues =
+            new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["SYSTEM\\CurrentControlSet\\Control\\IDConfigDB\\Hardware Profiles\\0001"] =
+                    new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "HwProfileGuid" },
+                ["SOFTWARE\\Microsoft\\Cryptography"] =
+                    new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "MachineGuid" },
+                ["SOFTWARE\\Microsoft\\SQMClient"] =
+                    new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "MachineId" },
+                ["SYSTEM\\CurrentControlSet\\Control\\SystemInformation"] =
+                    new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "BIOSReleaseDate" },
+                ["SYSTEM\\CurrentControlSet\\Control\\Nsi\\{eb004a03-9b1a-11d4-9123-0050047759bc}\\26"] =
+                    new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "VariableId" },
+                ["HARDWARE\\DESCRIPTION\\System\\BIOS"] =
+                    new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "SystemSerialNumber" },
+                ["SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"] =
+                    new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "ProductId" },
+                ["SYSTEM\\CurrentControlSet\\Control\\ComputerName\\ComputerName"] =
+                    new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        "ComputerName", "ActiveComputerName", "ComputerNamePhysicalDnsDomain"
+                    },
+                ["SYSTEM\\CurrentControlSet\\Control\\ComputerName\\ActiveComputerName"] =
+                    new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        "ComputerName", "ActiveComputerName", "ComputerNamePhysicalDnsDomain"
+                    },
+                ["SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters"] =
+                    new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Hostname", "NV Hostname" }
+            };
+
+        private static bool IsSupportedSnapshotKind(RegistryValueKind kind)
+        {
+            return kind == RegistryValueKind.String ||
+                   kind == RegistryValueKind.ExpandString ||
+                   kind == RegistryValueKind.Binary ||
+                   kind == RegistryValueKind.DWord ||
+                   kind == RegistryValueKind.QWord ||
+                   kind == RegistryValueKind.MultiString;
+        }
+
+        private static bool IsAllowedSnapshotEntry(RegistrySnapshotEntry? entry)
+        {
+            if (entry == null || string.IsNullOrWhiteSpace(entry.Hive) ||
+                string.IsNullOrWhiteSpace(entry.Path) || string.IsNullOrWhiteSpace(entry.ValueName))
+                return false;
+
+            string hive = entry.Hive.ToUpperInvariant();
+            string path = entry.Path;
+
+            if (hive == "HKCU")
+            {
+                return path.Equals("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\RunMRU",
+                           StringComparison.OrdinalIgnoreCase)
+                       && RunMruValues.Contains(entry.ValueName);
+            }
+
+            if (hive != "HKLM")
+                return false;
+
+            if (FixedSnapshotValues.TryGetValue(path, out HashSet<string>? allowedValues))
+                return allowedValues.Contains(entry.ValueName);
+
+            const string interfacesPrefix = "SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces\\";
+            if (path.StartsWith(interfacesPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                string remainder = path.Substring(interfacesPrefix.Length);
+                if (remainder.Length > 0 && !remainder.Contains('\\') &&
+                    (entry.ValueName.Equals("Hostname", StringComparison.OrdinalIgnoreCase) ||
+                     entry.ValueName.Equals("NV Hostname", StringComparison.OrdinalIgnoreCase)))
+                    return true;
+            }
+
+            const string networkClassPrefix =
+                "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e972-e325-11ce-bfc1-08002be10318}\\";
+            if (path.StartsWith(networkClassPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                string remainder = path.Substring(networkClassPrefix.Length);
+                if (remainder.Length > 0 && !remainder.Contains('\\') &&
+                    !remainder.Equals("Properties", StringComparison.OrdinalIgnoreCase) &&
+                    entry.ValueName.Equals("NetworkAddress", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+
+            const string scsiPrefix = "HARDWARE\\DEVICEMAP\\Scsi\\";
+            if (path.StartsWith(scsiPrefix, StringComparison.OrdinalIgnoreCase) &&
+                path.EndsWith("\\Target Id 0\\Logical Unit Id 0", StringComparison.OrdinalIgnoreCase) &&
+                ScsiValues.Contains(entry.ValueName))
+                return true;
+
+            const string idePrefix = "SYSTEM\\CurrentControlSet\\Enum\\IDE\\";
+            if (path.StartsWith(idePrefix, StringComparison.OrdinalIgnoreCase) &&
+                path.Split('\\').Length == 6 &&
+                entry.ValueName.Equals("SerialNumber", StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            return false;
+        }
 
         private void AddSnapshotValue(RegistrySnapshot snapshot, RegistryHive hive, string path, string valueName)
         {
@@ -258,11 +378,14 @@ namespace SecHex_GUI
 
         private void AddSnapshotValueCore(RegistrySnapshot snapshot, RegistryHive hive, string path, string valueName)
         {
-            using RegistryKey? key = hive == RegistryHive.LocalMachine
-                ? Registry.LocalMachine.OpenSubKey(path)
-                : Registry.CurrentUser.OpenSubKey(path);
+            using RegistryKey? key = hive switch
+            {
+                RegistryHive.LocalMachine => Registry.LocalMachine.OpenSubKey(path),
+                RegistryHive.CurrentUser => Registry.CurrentUser.OpenSubKey(path),
+                _ => throw new ArgumentOutOfRangeException(nameof(hive), hive, "Unsupported registry hive.")
+            };
 
-            RegistrySnapshotEntry entry = new()
+            RegistrySnapshotEntry entry = new RegistrySnapshotEntry
             {
                 Hive = hive == RegistryHive.LocalMachine ? "HKLM" : "HKCU",
                 Path = path,
@@ -278,6 +401,10 @@ namespace SecHex_GUI
             object? value = key.GetValue(valueName, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
             entry.Exists = true;
             entry.Kind = key.GetValueKind(valueName);
+            if (!IsSupportedSnapshotKind(entry.Kind))
+                throw new InvalidDataException(
+                    $"Unsupported registry value type '{entry.Kind}' for {hive}\\{path} [{valueName}].");
+
             entry.Data = SerializeRegistryValue(value, entry.Kind);
             snapshot.Entries.Add(entry);
         }
@@ -291,8 +418,8 @@ namespace SecHex_GUI
             {
                 RegistryValueKind.Binary => Convert.ToBase64String((byte[])value),
                 RegistryValueKind.MultiString => JsonSerializer.Serialize((string[])value),
-                RegistryValueKind.DWord => Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture),
-                RegistryValueKind.QWord => Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture),
+                RegistryValueKind.DWord => Convert.ToString(value, CultureInfo.InvariantCulture),
+                RegistryValueKind.QWord => Convert.ToString(value, CultureInfo.InvariantCulture),
                 _ => value.ToString()
             };
         }
@@ -306,8 +433,8 @@ namespace SecHex_GUI
             {
                 RegistryValueKind.Binary => Convert.FromBase64String(entry.Data),
                 RegistryValueKind.MultiString => JsonSerializer.Deserialize<string[]>(entry.Data) ?? Array.Empty<string>(),
-                RegistryValueKind.DWord => int.Parse(entry.Data, System.Globalization.CultureInfo.InvariantCulture),
-                RegistryValueKind.QWord => long.Parse(entry.Data, System.Globalization.CultureInfo.InvariantCulture),
+                RegistryValueKind.DWord => int.Parse(entry.Data, CultureInfo.InvariantCulture),
+                RegistryValueKind.QWord => long.Parse(entry.Data, CultureInfo.InvariantCulture),
                 _ => entry.Data
             };
         }
@@ -423,10 +550,29 @@ namespace SecHex_GUI
             if (!overwrite && File.Exists(SnapshotPath))
                 return;
 
-            RegistrySnapshot snapshot = BuildSnapshot();
             string tempPath = SnapshotPath + ".tmp";
-            File.WriteAllText(tempPath, JsonSerializer.Serialize(snapshot, new JsonSerializerOptions { WriteIndented = true }));
-            File.Move(tempPath, SnapshotPath, true);
+            try
+            {
+                RegistrySnapshot snapshot = BuildSnapshot();
+                File.WriteAllText(tempPath, JsonSerializer.Serialize(snapshot, new JsonSerializerOptions { WriteIndented = true }));
+                File.Move(tempPath, SnapshotPath, true);
+            }
+            finally
+            {
+                if (File.Exists(tempPath))
+                {
+                    try
+                    {
+                        File.Delete(tempPath);
+                    }
+                    catch (IOException)
+                    {
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                    }
+                }
+            }
         }
 
         private void RestoreSnapshot()
@@ -435,8 +581,37 @@ namespace SecHex_GUI
                 throw new FileNotFoundException("Restore snapshot was not found.", SnapshotPath);
 
             RegistrySnapshot? snapshot = JsonSerializer.Deserialize<RegistrySnapshot>(File.ReadAllText(SnapshotPath));
-            if (snapshot == null || snapshot.Version != 1)
+            if (snapshot == null || snapshot.Version != 1 || snapshot.Entries == null)
                 throw new InvalidDataException("Unsupported or damaged restore snapshot.");
+
+            foreach (RegistrySnapshotEntry? entry in snapshot.Entries)
+            {
+                if (!IsAllowedSnapshotEntry(entry))
+                    throw new InvalidDataException(
+                        $"Snapshot contains an unexpected entry: {entry?.Hive}\\{entry?.Path} [{entry?.ValueName}]");
+
+                RegistrySnapshotEntry validEntry = entry!;
+                if (!validEntry.Exists)
+                    continue;
+
+                if (!IsSupportedSnapshotKind(validEntry.Kind))
+                    throw new InvalidDataException(
+                        $"Snapshot contains an unsupported value type for {validEntry.Hive}\\{validEntry.Path} [{validEntry.ValueName}]");
+
+                if (validEntry.Data == null)
+                    throw new InvalidDataException(
+                        $"Snapshot is missing saved data for {validEntry.Hive}\\{validEntry.Path} [{validEntry.ValueName}]");
+
+                try
+                {
+                    _ = DeserializeRegistryValue(validEntry);
+                }
+                catch (Exception ex)
+                {
+                    throw new InvalidDataException(
+                        $"Snapshot contains an invalid value for {validEntry.Hive}\\{validEntry.Path} [{validEntry.ValueName}]: {ex.Message}", ex);
+                }
+            }
 
             List<string> errors = new();
             foreach (RegistrySnapshotEntry entry in snapshot.Entries)
@@ -477,61 +652,102 @@ namespace SecHex_GUI
 
         private void AppendLogEntryToWindow(string logEntryBefore, string logEntryAfter)
         {
-            if (logWindow != null && !logWindow.IsDisposed)
+            if (logWindow == null || logWindow.IsDisposed)
+                return;
+
+            void AddEntry()
             {
-                logWindow.AddLogEntry(logEntryBefore, logEntryAfter);
+                if (logWindow != null && !logWindow.IsDisposed)
+                    logWindow.AddLogEntry(logEntryBefore, logEntryAfter);
+            }
+
+            logs window = logWindow;
+            if (window.InvokeRequired)
+            {
+                try
+                {
+                    window.BeginInvoke((Action)AddEntry);
+                }
+                catch (InvalidOperationException)
+                {
+                }
+            }
+            else
+            {
+                AddEntry();
             }
         }
 
-        public static void LocalAreaConection(string adapterId, bool enable = true)
+        public static bool LocalAreaConection(string adapterId, bool enable = true)
         {
-            string interfaceName = "Ethernet";
+            string? interfaceName = null;
             foreach (NetworkInterface i in NetworkInterface.GetAllNetworkInterfaces())
             {
-                if (i.Id == adapterId)
+                if (string.Equals(i.Id, adapterId, StringComparison.OrdinalIgnoreCase))
                 {
                     interfaceName = i.Name;
                     break;
                 }
             }
 
-            string control;
-            if (enable)
-                control = "enable";
-            else
-                control = "disable";
+            if (interfaceName == null)
+            {
+                Debug.WriteLine($"Network adapter not found: {adapterId}");
+                return false;
+            }
 
-            System.Diagnostics.ProcessStartInfo psi = new System.Diagnostics.ProcessStartInfo("netsh", $"interface set interface \"{interfaceName}\" {control}");
-            System.Diagnostics.Process p = new System.Diagnostics.Process();
-            p.StartInfo = psi;
-            p.Start();
-            p.WaitForExit();
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo("netsh")
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+                psi.ArgumentList.Add("interface");
+                psi.ArgumentList.Add("set");
+                psi.ArgumentList.Add("interface");
+                psi.ArgumentList.Add(interfaceName);
+                psi.ArgumentList.Add(enable ? "enable" : "disable");
+
+                using Process? process = Process.Start(psi);
+                if (process == null)
+                    return false;
+
+                process.WaitForExit();
+                return process.ExitCode == 0;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"Failed to change adapter state: {ex.Message}");
+                return false;
+            }
         }
 
 
         public static string RandomId(int length)
         {
-            string chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-            string result = "";
-            Random random = new Random();
+            const string chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+            if (length <= 0)
+                return string.Empty;
 
+            char[] result = new char[length];
             for (int i = 0; i < length; i++)
-            {
-                result += chars[random.Next(chars.Length)];
-            }
+                result[i] = chars[Random.Shared.Next(chars.Length)];
 
-            return result;
+            return new string(result);
         }
 
 
-        private string RandomIdprid(int length)
+        private static string RandomIdprid(int length)
         {
             const string digits = "0123456789";
             const string letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-            var random = new Random();
-            var id = new char[length];
+            if (length <= 0)
+                return string.Empty;
+
+            char[] id = new char[length];
             int dashIndex = 5;
-            int letterIndex = 17;
+            int letterIndex = 18;
             for (int i = 0; i < length; i++)
             {
                 if (i == dashIndex)
@@ -539,32 +755,26 @@ namespace SecHex_GUI
                     id[i] = '-';
                     dashIndex += 6;
                 }
-                else if (i == letterIndex)
+                else if (i == letterIndex || i == letterIndex + 1)
                 {
-                    id[i] = letters[random.Next(letters.Length)];
-                }
-                else if (i == letterIndex + 1)
-                {
-                    id[i] = letters[random.Next(letters.Length)];
+                    id[i] = letters[Random.Shared.Next(letters.Length)];
                 }
                 else
                 {
-                    id[i] = digits[random.Next(digits.Length)];
+                    id[i] = digits[Random.Shared.Next(digits.Length)];
                 }
             }
             return new string(id);
         }
 
 
-        private string RandomIdprid2(int length)
+        private static string RandomIdprid2()
         {
             const string digits = "0123456789";
-            const string letters = "abcdefghijklmnopqrstuvwxyz";
-            var random = new Random();
-            var id = new char[32];
-            int letterIndex = 0;
+            const string letters = "abcdef";
+            char[] id = new char[36];
 
-            for (int i = 0; i < 32; i++)
+            for (int i = 0; i < id.Length; i++)
             {
                 if (i == 8 || i == 13 || i == 18 || i == 23)
                 {
@@ -572,12 +782,11 @@ namespace SecHex_GUI
                 }
                 else if (i % 5 == 4)
                 {
-                    id[i] = letters[random.Next(letters.Length)];
-                    letterIndex++;
+                    id[i] = letters[Random.Shared.Next(letters.Length)];
                 }
                 else
                 {
-                    id[i] = digits[random.Next(digits.Length)];
+                    id[i] = digits[Random.Shared.Next(digits.Length)];
                 }
             }
 
@@ -587,195 +796,219 @@ namespace SecHex_GUI
 
         public static string RandomMac()
         {
-            string chars = "ABCDEF0123456789";
-            string windows = "26AE";
-            string result = "";
-            Random random = new Random();
+            const string chars = "ABCDEF0123456789";
+            const string windows = "26AE";
+            char[] result = new char[17];
+            result[2] = '-';
+            result[5] = '-';
+            result[8] = '-';
+            result[11] = '-';
+            result[14] = '-';
 
-            result += chars[random.Next(chars.Length)];
-            result += windows[random.Next(windows.Length)];
-
-            for (int i = 0; i < 5; i++)
+            int[] positions = { 0, 1, 3, 4, 6, 7, 9, 10, 12, 13, 15, 16 };
+            for (int i = 0; i < positions.Length; i++)
             {
-                result += "-";
-                result += chars[random.Next(chars.Length)];
-                result += chars[random.Next(chars.Length)];
-
+                if (i == 1)
+                    result[positions[i]] = windows[Random.Shared.Next(windows.Length)];
+                else
+                    result[positions[i]] = chars[Random.Shared.Next(chars.Length)];
             }
 
-            return result;
+            return new string(result);
         }
 
 
+        private static readonly string[] RequiredRegistryEntries =
+        {
+            "HARDWARE\\DEVICEMAP\\Scsi",
+            "HARDWARE\\DESCRIPTION\\System\\MultifunctionAdapter\\0\\DiskController\\0\\DiskPeripheral",
+            "SYSTEM\\CurrentControlSet\\Control\\ComputerName\\ComputerName",
+            "SYSTEM\\CurrentControlSet\\Control\\ComputerName\\ActiveComputerName",
+            "SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters",
+            "SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces",
+            "SYSTEM\\CurrentControlSet\\Control\\IDConfigDB\\Hardware Profiles\\0001",
+            "SOFTWARE\\Microsoft\\Cryptography",
+            "SOFTWARE\\Microsoft\\SQMClient",
+            "SYSTEM\\CurrentControlSet\\Control\\SystemInformation",
+            "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate",
+            "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e972-e325-11ce-bfc1-08002be10318}",
+            "SYSTEM\\CurrentControlSet\\Control\\Nsi\\{eb004a03-9b1a-11d4-9123-0050047759bc}\\26",
+            "HARDWARE\\DESCRIPTION\\System\\BIOS"
+        };
+
+        private static bool HasRequiredRegistryEntries(out List<string> missingEntries)
+        {
+            missingEntries = new List<string>();
+            foreach (string entry in RequiredRegistryEntries)
+            {
+                using RegistryKey? key = Registry.LocalMachine.OpenSubKey(entry);
+                if (key == null)
+                    missingEntries.Add(entry);
+            }
+            return missingEntries.Count == 0;
+        }
+
         private async void spoofall_Click(object sender, EventArgs e)
         {
-            bool registryEntriesExist = false;
+            if (!HasRequiredRegistryEntries(out List<string> missingEntries))
+            {
+                ShowNotification(
+                    "Error: One or more required registry entries are missing:" + Environment.NewLine +
+                    string.Join(Environment.NewLine, missingEntries),
+                    NotificationType.Error);
+                return;
+            }
 
             try
             {
-                req_Click(sender, e);
-                registryEntriesExist = true;
                 CreateRestoreSnapshot(overwrite: false);
             }
             catch (Exception ex)
             {
-                ShowNotification("Error executing functions: " + ex.Message, NotificationType.Error);
+                ShowNotification("Could not create the restore snapshot: " + ex.Message, NotificationType.Error);
+                return;
             }
 
-            if (registryEntriesExist)
-            {
-                await DiskAsync();
-                mac_Click(sender, e);
-                GUID_Click(sender, e);
-                winid_Click(sender, e);
-                pcname_Click(sender, e);
-                display_Click(sender, e);
-                efi_Click(sender, e);
-                siticoneButton1_Click(sender, e);
-                product_Click(sender, e);
-                BIOSReleaseDate_Click(sender, e);
-                MachineId_Click(sender, e);
+            bool allOk = await DiskAsync();
+            allOk &= SpoofMac();
+            allOk &= SpoofHwProfile();
+            allOk &= SpoofMachineGuid();
+            allOk &= SpoofPcName();
+            allOk &= SpoofDisplay();
+            allOk &= SpoofEfi();
+            allOk &= SpoofSmbios();
+            allOk &= SpoofProductId();
+            allOk &= SpoofBiosReleaseDate();
+            allOk &= SpoofMachineId();
 
+            if (allOk)
                 ShowNotification("All functions executed successfully.", NotificationType.Success);
-            }
             else
-            {
-                ShowNotification("Error: One or more required registry entries are missing.", NotificationType.Error);
-            }
+                ShowNotification("Finished with errors. Check the previous messages.", NotificationType.Warning);
         }
 
 
-        private List<string> diskNames = new List<string>()
-{
-    "Samsung SSD 870 QVO 1TB",
-    "NVMe KINGSTON SA2000M2105",
-    "Crucial MX500 1TB",
-    "WD Blue 2TB",
-    "Seagate Barracuda 4TB",
-    "Intel 660p 1TB",
-    "SanDisk Ultra 3D 2TB",
-    "Toshiba X300 6TB",
-    "Adata XPG SX8200 Pro 1TB",
-    "HP EX920 512GB",
-    "Kingston A2000 500GB",
-    "Corsair MP600 2TB",
-    "Western Digital Black 6TB",
-    "Crucial P1 1TB",
-    "Seagate FireCuda 2TB",
-    "Samsung 970 EVO Plus 1TB",
-    "ADATA Swordfish 500GB",
-    "Toshiba N300 8TB",
-    "WD Red Pro 10TB",
-    "Kingston KC600 256GB",
-};
+        private static readonly string[] diskNames =
+        {
+            "Samsung SSD 870 QVO 1TB",
+            "NVMe KINGSTON SA2000M2105",
+            "Crucial MX500 1TB",
+            "WD Blue 2TB",
+            "Seagate Barracuda 4TB",
+            "Intel 660p 1TB",
+            "SanDisk Ultra 3D 2TB",
+            "Toshiba X300 6TB",
+            "Adata XPG SX8200 Pro 1TB",
+            "HP EX920 512GB",
+            "Kingston A2000 500GB",
+            "Corsair MP600 2TB",
+            "Western Digital Black 6TB",
+            "Crucial P1 1TB",
+            "Seagate FireCuda 2TB",
+            "Samsung 970 EVO Plus 1TB",
+            "ADATA Swordfish 500GB",
+            "Toshiba N300 8TB",
+            "WD Red Pro 10TB",
+            "Kingston KC600 256GB",
+        };
 
         private async void disk_Click(object sender, EventArgs e)
         {
             await DiskAsync();
         }
 
-        private async Task DiskAsync()
+        private async Task<bool> DiskAsync()
         {
             await Task.Yield();
             try
             {
-                using (RegistryKey ScsiPorts = Registry.LocalMachine.OpenSubKey("HARDWARE\\DEVICEMAP\\Scsi"))
+                using (RegistryKey? scsiPorts = Registry.LocalMachine.OpenSubKey("HARDWARE\\DEVICEMAP\\Scsi"))
                 {
-                    if (ScsiPorts != null)
-                    {
-                        foreach (string port in ScsiPorts.GetSubKeyNames())
-                        {
-                            using (RegistryKey ScsiBuses = Registry.LocalMachine.OpenSubKey($"HARDWARE\\DEVICEMAP\\Scsi\\{port}"))
-                            {
-                                if (ScsiBuses != null)
-                                {
-                                    foreach (string bus in ScsiBuses.GetSubKeyNames())
-                                    {
-                                        using (RegistryKey ScsuiBus = Registry.LocalMachine.OpenSubKey($"HARDWARE\\DEVICEMAP\\Scsi\\{port}\\{bus}\\Target Id 0\\Logical Unit Id 0", true))
-                                        {
-                                            if (ScsuiBus != null)
-                                            {
-                                                object deviceTypeValue = ScsuiBus.GetValue("DeviceType");
-                                                if (deviceTypeValue != null && deviceTypeValue.ToString() == "DiskPeripheral")
-                                                {
-                                                    string identifierBefore = ScsuiBus.GetValue("Identifier").ToString();
-                                                    string serialNumberBefore = ScsuiBus.GetValue("SerialNumber").ToString();
-
-                                                    string identifierAfter = GetRandomDiskName();
-                                                    string serialNumberAfter = RandomId(14);
-                                                    string logBefore = $"DiskPeripheral {bus}\\Target Id 0\\Logical Unit Id 0 - Identifier: {identifierBefore}, SerialNumber: {serialNumberBefore}";
-                                                    string logAfter = $"DiskPeripheral {bus}\\Target Id 0\\Logical Unit Id 0 - Identifier: {identifierAfter}, SerialNumber: {serialNumberAfter}";
-                                                    SaveLogs("disk", logBefore, logAfter);
-
-                                                    ScsuiBus.SetValue("DeviceIdentifierPage", Encoding.UTF8.GetBytes(serialNumberAfter));
-                                                    ScsuiBus.SetValue("Identifier", identifierAfter);
-                                                    ScsuiBus.SetValue("InquiryData", Encoding.UTF8.GetBytes(identifierAfter));
-                                                    ScsuiBus.SetValue("SerialNumber", serialNumberAfter);
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                else
-                                {
-                                    ShowNotification("ScsiBuses key not found.", NotificationType.Error);
-                                    return;
-                                }
-                            }
-                        }
-                    }
-                    else
+                    if (scsiPorts == null)
                     {
                         ShowNotification("ScsiPorts key not found.", NotificationType.Error);
-                        return;
+                        return false;
+                    }
+
+                    foreach (string port in scsiPorts.GetSubKeyNames())
+                    {
+                        using RegistryKey? scsiBuses = Registry.LocalMachine.OpenSubKey($"HARDWARE\\DEVICEMAP\\Scsi\\{port}");
+                        if (scsiBuses == null)
+                        {
+                            ShowNotification("ScsiBuses key not found.", NotificationType.Error);
+                            return false;
+                        }
+
+                        foreach (string bus in scsiBuses.GetSubKeyNames())
+                        {
+                            using RegistryKey? scsiBus = Registry.LocalMachine.OpenSubKey(
+                                $"HARDWARE\\DEVICEMAP\\Scsi\\{port}\\{bus}\\Target Id 0\\Logical Unit Id 0", true);
+                            if (scsiBus == null)
+                                continue;
+
+                            object? deviceTypeValue = scsiBus.GetValue("DeviceType");
+                            if (deviceTypeValue == null ||
+                                !string.Equals(deviceTypeValue.ToString(), "DiskPeripheral", StringComparison.OrdinalIgnoreCase))
+                                continue;
+
+                            string identifierBefore = scsiBus.GetValue("Identifier")?.ToString() ?? string.Empty;
+                            string serialNumberBefore = scsiBus.GetValue("SerialNumber")?.ToString() ?? string.Empty;
+
+                            string identifierAfter = GetRandomDiskName();
+                            string serialNumberAfter = RandomId(14);
+                            string logBefore = $"DiskPeripheral {bus}\\Target Id 0\\Logical Unit Id 0 - Identifier: {identifierBefore}, SerialNumber: {serialNumberBefore}";
+                            string logAfter = $"DiskPeripheral {bus}\\Target Id 0\\Logical Unit Id 0 - Identifier: {identifierAfter}, SerialNumber: {serialNumberAfter}";
+                            SaveLogs("disk", logBefore, logAfter);
+
+                            scsiBus.SetValue("DeviceIdentifierPage", Encoding.UTF8.GetBytes(serialNumberAfter));
+                            scsiBus.SetValue("Identifier", identifierAfter);
+                            scsiBus.SetValue("InquiryData", Encoding.UTF8.GetBytes(identifierAfter));
+                            scsiBus.SetValue("SerialNumber", serialNumberAfter);
+                        }
                     }
                 }
 
-                using (RegistryKey diskKey = Registry.LocalMachine.OpenSubKey("SYSTEM\\CurrentControlSet\\Enum\\IDE"))
+                using (RegistryKey? diskKey = Registry.LocalMachine.OpenSubKey("SYSTEM\\CurrentControlSet\\Enum\\IDE"))
                 {
                     if (diskKey != null)
                     {
                         foreach (string controllerId in diskKey.GetSubKeyNames())
                         {
-                            using (RegistryKey controller = diskKey.OpenSubKey(controllerId))
+                            using RegistryKey? controller = diskKey.OpenSubKey(controllerId);
+                            if (controller == null)
+                                continue;
+
+                            foreach (string diskId in controller.GetSubKeyNames())
                             {
-                                if (controller != null)
-                                {
-                                    foreach (string diskId in controller.GetSubKeyNames())
-                                    {
-                                        using (RegistryKey disk = controller.OpenSubKey(diskId, true))
-                                        {
-                                            if (disk != null)
-                                            {
-                                                string serialNumberBefore = disk.GetValue("SerialNumber")?.ToString();
+                                using RegistryKey? disk = controller.OpenSubKey(diskId, true);
+                                if (disk == null)
+                                    continue;
 
-                                                string serialNumberAfter = RandomId(14);
-                                                string logBefore = $"Hard Disk {diskId} - SerialNumber: {serialNumberBefore}";
-                                                string logAfter = $"Hard Disk {diskId} - SerialNumber: {serialNumberAfter}";
-                                                SaveLogs("disk", logBefore, logAfter);
+                                string serialNumberBefore = disk.GetValue("SerialNumber")?.ToString() ?? string.Empty;
+                                string serialNumberAfter = RandomId(14);
+                                string logBefore = $"Hard Disk {diskId} - SerialNumber: {serialNumberBefore}";
+                                string logAfter = $"Hard Disk {diskId} - SerialNumber: {serialNumberAfter}";
+                                SaveLogs("disk", logBefore, logAfter);
 
-                                                disk.SetValue("SerialNumber", serialNumberAfter);
-                                            }
-                                        }
-                                    }
-                                }
+                                disk.SetValue("SerialNumber", serialNumberAfter);
                             }
                         }
                     }
                 }
 
                 ShowNotification("DISK successfully spoofed.", NotificationType.Success);
+                return true;
             }
             catch (Exception ex)
             {
                 ShowNotification("An error occurred while spoofing the DISK: " + ex.Message, NotificationType.Error);
+                return false;
             }
         }
 
-        private string GetRandomDiskName()
+        private static string GetRandomDiskName()
         {
-            Random random = new Random();
-            int index = random.Next(diskNames.Count);
+            int index = Random.Shared.Next(diskNames.Length);
             return diskNames[index];
         }
 
@@ -783,186 +1016,230 @@ namespace SecHex_GUI
 
         private void mac_Click(object sender, EventArgs e)
         {
+            SpoofMac();
+        }
+
+        private bool SpoofMac()
+        {
             try
             {
-                bool spoofSuccess = SpoofMAC();
-
-                if (!spoofSuccess)
+                bool failed = SpoofMAC();
+                if (failed)
                 {
-                    ShowNotification("MAC address successfully spoofed.", NotificationType.Success);
+                    ShowNotification("Failed to spoof the MAC address. Run as administrator.", NotificationType.Error);
+                    return false;
                 }
+
+                ShowNotification("MAC address successfully spoofed.", NotificationType.Success);
+                return true;
             }
             catch (Exception ex)
             {
                 ShowNotification("An error occurred while spoofing the MAC address: " + ex.Message, NotificationType.Error);
+                return false;
             }
         }
+
         private bool SpoofMAC()
         {
             bool err = false;
+            bool processedAdapter = false;
 
-            using (RegistryKey NetworkAdapters = Registry.LocalMachine.OpenSubKey("SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e972-e325-11ce-bfc1-08002be10318}"))
+            using RegistryKey? networkAdapters = Registry.LocalMachine.OpenSubKey(
+                "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e972-e325-11ce-bfc1-08002be10318}");
+            if (networkAdapters == null)
+                return true;
+
+            foreach (string adapter in networkAdapters.GetSubKeyNames())
             {
-                foreach (string adapter in NetworkAdapters.GetSubKeyNames())
-                {
-                    if (adapter != "Properties")
-                    {
-                        try
-                        {
-                            using (RegistryKey NetworkAdapter = Registry.LocalMachine.OpenSubKey($"SYSTEM\\CurrentControlSet\\Control\\Class\\{{4d36e972-e325-11ce-bfc1-08002be10318}}\\{adapter}", true))
-                            {
-                                if (NetworkAdapter.GetValue("BusType") != null)
-                                {
-                                    string adapterId = NetworkAdapter.GetValue("NetCfgInstanceId").ToString();
-                                    string macBefore = NetworkAdapter.GetValue("NetworkAddress")?.ToString();
-                                    string macAfter = RandomMac();
-                                    string logBefore = $"MAC Address {adapterId} - Before: {macBefore}";
-                                    string logAfter = $"MAC Address {adapterId} - After: {macAfter}";
-                                    SaveLogs("mac", logBefore, logAfter);
+                if (adapter.Equals("Properties", StringComparison.OrdinalIgnoreCase))
+                    continue;
 
-                                    NetworkAdapter.SetValue("NetworkAddress", macAfter);
-                                    LocalAreaConection(adapterId, false);
-                                    LocalAreaConection(adapterId, true);
-                                }
-                            }
-                        }
-                        catch (System.Security.SecurityException)
-                        {
-                            err = true;
-                            break;
-                        }
+                try
+                {
+                    using RegistryKey? networkAdapter = Registry.LocalMachine.OpenSubKey(
+                        $"SYSTEM\\CurrentControlSet\\Control\\Class\\{{4d36e972-e325-11ce-bfc1-08002be10318}}\\{adapter}", true);
+                    if (networkAdapter == null || networkAdapter.GetValue("BusType") == null)
+                        continue;
+
+                    string? adapterId = networkAdapter.GetValue("NetCfgInstanceId")?.ToString();
+                    if (string.IsNullOrEmpty(adapterId))
+                        continue;
+
+                    processedAdapter = true;
+                    string? macBefore = networkAdapter.GetValue("NetworkAddress")?.ToString();
+                    string macAfter = RandomMac();
+                    bool disableOk = LocalAreaConection(adapterId, false);
+                    if (!disableOk)
+                        err = true;
+
+                    try
+                    {
+                        networkAdapter.SetValue("NetworkAddress", macAfter);
+                        SaveLogs("mac",
+                            $"MAC Address {adapterId} - Before: {macBefore}",
+                            $"MAC Address {adapterId} - After: {macAfter}");
                     }
+                    finally
+                    {
+                        if (!LocalAreaConection(adapterId, true) && disableOk)
+                            err = true;
+                    }
+                }
+                catch (SecurityException)
+                {
+                    err = true;
+                    break;
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    err = true;
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"Error spoofing adapter '{adapter}': {ex.Message}");
+                    err = true;
                 }
             }
 
-            return err;
+            return err || !processedAdapter;
         }
 
         private void GUID_Click(object sender, EventArgs e)
         {
+            SpoofHwProfile();
+        }
+
+        private bool SpoofHwProfile()
+        {
             try
             {
-                using (RegistryKey HardwareGUID = Registry.LocalMachine.OpenSubKey("SYSTEM\\CurrentControlSet\\Control\\IDConfigDB\\Hardware Profiles\\0001", true))
+                using RegistryKey? hardwareGuid = Registry.LocalMachine.OpenSubKey(
+                    "SYSTEM\\CurrentControlSet\\Control\\IDConfigDB\\Hardware Profiles\\0001", true);
+                if (hardwareGuid == null)
                 {
-                    if (HardwareGUID != null)
-                    {
-                        string logBefore = "HwProfileGuid - Before: " + HardwareGUID.GetValue("HwProfileGuid");
-                        HardwareGUID.DeleteValue("HwProfileGuid");
-                        HardwareGUID.SetValue("HwProfileGuid", Guid.NewGuid().ToString());
-                        string logAfter = "HwProfileGuid - After: " + HardwareGUID.GetValue("HwProfileGuid");
-                        SaveLogs("guid", logBefore, logAfter);
-                    }
-                    else
-                    {
-                        ShowNotification("HardwareGUID key not found.", NotificationType.Error);
-                        return;
-                    }
+                    ShowNotification("HardwareGUID key not found.", NotificationType.Error);
+                    return false;
                 }
 
+                string? logBeforeValue = hardwareGuid.GetValue("HwProfileGuid")?.ToString();
+                string newValue = Guid.NewGuid().ToString();
+                hardwareGuid.SetValue("HwProfileGuid", newValue);
+                string logAfterValue = hardwareGuid.GetValue("HwProfileGuid")?.ToString() ?? newValue;
+
+                SaveLogs("guid", "HwProfileGuid - Before: " + logBeforeValue, "HwProfileGuid - After: " + logAfterValue);
                 ShowNotification("HwProfile successfully spoofed.", NotificationType.Success);
+                return true;
             }
             catch (Exception ex)
             {
                 ShowNotification("An error occurred: " + ex.Message, NotificationType.Error);
+                return false;
             }
         }
 
 
         private void MachineId_Click(object sender, EventArgs e)
         {
+            SpoofMachineId();
+        }
+
+        private bool SpoofMachineId()
+        {
             try
             {
-                using (RegistryKey MachineId = Registry.LocalMachine.OpenSubKey("SOFTWARE\\Microsoft\\SQMClient", true))
+                using RegistryKey? machineId = Registry.LocalMachine.OpenSubKey("SOFTWARE\\Microsoft\\SQMClient", true);
+                if (machineId == null)
                 {
-                    if (MachineId != null)
-                    {
-                        string logBefore = "MachineId - Before: " + MachineId.GetValue("MachineId");
-                        MachineId.DeleteValue("MachineId");
-                        MachineId.SetValue("MachineId", Guid.NewGuid().ToString());
-                        string logAfter = "MachineId - After: " + MachineId.GetValue("MachineId");
-                        SaveLogs("guid", logBefore, logAfter);
-
-                        ShowNotification("MachineID successfully spoofed.", NotificationType.Success);
-                    }
-                    else
-                    {
-                        ShowNotification("MachineId key not found.", NotificationType.Error);
-                    }
+                    ShowNotification("MachineId key not found.", NotificationType.Error);
+                    return false;
                 }
+
+                string? logBeforeValue = machineId.GetValue("MachineId")?.ToString();
+                string newValue = Guid.NewGuid().ToString();
+                machineId.SetValue("MachineId", newValue);
+                string logAfterValue = machineId.GetValue("MachineId")?.ToString() ?? newValue;
+
+                SaveLogs("guid", "MachineId - Before: " + logBeforeValue, "MachineId - After: " + logAfterValue);
+                ShowNotification("MachineID successfully spoofed.", NotificationType.Success);
+                return true;
             }
             catch (Exception ex)
             {
                 ShowNotification("An error occurred: " + ex.Message, NotificationType.Error);
+                return false;
             }
         }
 
 
         private void BIOSReleaseDate_Click(object sender, EventArgs e)
         {
+            SpoofBiosReleaseDate();
+        }
+
+        private bool SpoofBiosReleaseDate()
+        {
             try
             {
-                using (RegistryKey systemInfoKey = Registry.LocalMachine.OpenSubKey("SYSTEM\\CurrentControlSet\\Control\\SystemInformation", true))
+                using RegistryKey? systemInfoKey = Registry.LocalMachine.OpenSubKey(
+                    "SYSTEM\\CurrentControlSet\\Control\\SystemInformation", true);
+                if (systemInfoKey == null)
                 {
-                    if (systemInfoKey != null)
-                    {
-                        Random rnd = new Random();
-                        int day = rnd.Next(1, 31);
-                        string dayStr = (day < 10) ? $"0{day}" : day.ToString();
-
-                        int month = rnd.Next(1, 13);
-                        string monthStr = (month < 10) ? $"0{month}" : month.ToString();
-
-                        int year = rnd.Next(1990, 2023);
-                        string yearStr = year.ToString();
-
-                        string randomDate = $"{monthStr}/{dayStr}/{yearStr}";
-
-                        string logBefore = "BIOSReleaseDate - Before: " + systemInfoKey.GetValue("BIOSReleaseDate");
-                        systemInfoKey.SetValue("BIOSReleaseDate", randomDate);
-                        string logAfter = "BIOSReleaseDate - After: " + systemInfoKey.GetValue("BIOSReleaseDate");
-                        SaveLogs("bios_release", logBefore, logAfter);
-                        ShowNotification("BiosRelease successfully spoofed.", NotificationType.Success);
-                    }
-                    else
-                    {
-                        ShowNotification("SystemInformation key not found.", NotificationType.Error);
-                    }
+                    ShowNotification("SystemInformation key not found.", NotificationType.Error);
+                    return false;
                 }
+
+                int year = Random.Shared.Next(1990, 2023);
+                int month = Random.Shared.Next(1, 13);
+                int day = Random.Shared.Next(1, DateTime.DaysInMonth(year, month) + 1);
+                string randomDate = new DateTime(year, month, day).ToString("MM/dd/yyyy", CultureInfo.InvariantCulture);
+
+                string? logBeforeValue = systemInfoKey.GetValue("BIOSReleaseDate")?.ToString();
+                systemInfoKey.SetValue("BIOSReleaseDate", randomDate);
+                string logAfterValue = systemInfoKey.GetValue("BIOSReleaseDate")?.ToString() ?? randomDate;
+                SaveLogs("bios_release", "BIOSReleaseDate - Before: " + logBeforeValue, "BIOSReleaseDate - After: " + logAfterValue);
+                ShowNotification("BiosRelease successfully spoofed.", NotificationType.Success);
+                return true;
             }
             catch (Exception ex)
             {
                 ShowNotification("An error occurred: " + ex.Message, NotificationType.Error);
+                return false;
             }
         }
 
 
         private void winid_Click(object sender, EventArgs e)
         {
+            SpoofMachineGuid();
+        }
+
+        private bool SpoofMachineGuid()
+        {
             try
             {
-                using (RegistryKey machineGuidKey = Registry.LocalMachine.OpenSubKey("SOFTWARE\\Microsoft\\Cryptography", true))
+                using RegistryKey? machineGuidKey = Registry.LocalMachine.OpenSubKey("SOFTWARE\\Microsoft\\Cryptography", true);
+                if (machineGuidKey == null)
                 {
-                    if (machineGuidKey != null)
-                    {
-                        string machineGuidBefore = machineGuidKey.GetValue("MachineGuid")?.ToString();
-
-                        string newMachineGuid = RandomIdprid2(10);
-                        machineGuidKey.SetValue("MachineGuid", newMachineGuid);
-
-                        string logBefore = $"Machine GUID - Before: {machineGuidBefore}";
-                        string logAfter = $"Machine GUID - After: {newMachineGuid}";
-                        SaveLogs("ChangeMachineGuid", logBefore, logAfter);
-                        ShowNotification("Machine GUID successfully spoofed.", NotificationType.Success);
-                    }
-                    else
-                    {
-                        ShowNotification("Machine GUID registry key not found.", NotificationType.Error);
-                    }
+                    ShowNotification("Machine GUID registry key not found.", NotificationType.Error);
+                    return false;
                 }
+
+                string? machineGuidBefore = machineGuidKey.GetValue("MachineGuid")?.ToString();
+                string newMachineGuid = RandomIdprid2();
+                machineGuidKey.SetValue("MachineGuid", newMachineGuid);
+
+                SaveLogs("ChangeMachineGuid",
+                    $"Machine GUID - Before: {machineGuidBefore}",
+                    $"Machine GUID - After: {newMachineGuid}");
+                ShowNotification("Machine GUID successfully spoofed.", NotificationType.Success);
+                return true;
             }
             catch (Exception ex)
             {
                 ShowNotification("An error occurred while changing the machine GUID: " + ex.Message, NotificationType.Error);
+                return false;
             }
         }
 
@@ -970,68 +1247,62 @@ namespace SecHex_GUI
 
         private void pcname_Click(object sender, EventArgs e)
         {
+            SpoofPcName();
+        }
+
+        private bool SpoofPcName()
+        {
             try
             {
-                string originalName;
-                string newName = "SecHex-" + RandomId(7);
-                using (RegistryKey computerNameKey = Registry.LocalMachine.OpenSubKey("SYSTEM\\CurrentControlSet\\Control\\ComputerName\\ComputerName", true))
-                {
-                    if (computerNameKey != null)
-                    {
-                        originalName = computerNameKey.GetValue("ComputerName").ToString();
+                using RegistryKey? computerNameKey = Registry.LocalMachine.OpenSubKey(
+                    "SYSTEM\\CurrentControlSet\\Control\\ComputerName\\ComputerName", true);
+                using RegistryKey? activeComputerNameKey = Registry.LocalMachine.OpenSubKey(
+                    "SYSTEM\\CurrentControlSet\\Control\\ComputerName\\ActiveComputerName", true);
+                using RegistryKey? hostnameKey = Registry.LocalMachine.OpenSubKey(
+                    "SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters", true);
+                using RegistryKey? interfacesKey = Registry.LocalMachine.OpenSubKey(
+                    "SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces", true);
 
-                        computerNameKey.SetValue("ComputerName", newName);
-                        computerNameKey.SetValue("ActiveComputerName", newName);
-                        computerNameKey.SetValue("ComputerNamePhysicalDnsDomain", "");
-                    }
-                    else
-                    {
-                        ShowNotification("ComputerName key not found.", NotificationType.Error);
-                        return;
-                    }
-                }
-                using (RegistryKey activeComputerNameKey = Registry.LocalMachine.OpenSubKey("SYSTEM\\CurrentControlSet\\Control\\ComputerName\\ActiveComputerName", true))
+                if (computerNameKey == null)
                 {
-                    if (activeComputerNameKey != null)
-                    {
-                        activeComputerNameKey.SetValue("ComputerName", newName);
-                        activeComputerNameKey.SetValue("ActiveComputerName", newName);
-                        activeComputerNameKey.SetValue("ComputerNamePhysicalDnsDomain", "");
-                    }
-                    else
-                    {
-                        ShowNotification("ActiveComputerName key not found.", NotificationType.Error);
-                        return;
-                    }
+                    ShowNotification("ComputerName key not found.", NotificationType.Error);
+                    return false;
                 }
-                using (RegistryKey hostnameKey = Registry.LocalMachine.OpenSubKey("SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters", true))
+                if (activeComputerNameKey == null)
                 {
-                    if (hostnameKey != null)
-                    {
-                        hostnameKey.SetValue("Hostname", newName);
-                        hostnameKey.SetValue("NV Hostname", newName);
-                    }
-                    else
-                    {
-                        ShowNotification("Hostname key not found.", NotificationType.Error);
-                        return;
-                    }
+                    ShowNotification("ActiveComputerName key not found.", NotificationType.Error);
+                    return false;
                 }
-                using (RegistryKey interfacesKey = Registry.LocalMachine.OpenSubKey("SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces", true))
+                if (hostnameKey == null)
                 {
-                    if (interfacesKey != null)
+                    ShowNotification("Hostname key not found.", NotificationType.Error);
+                    return false;
+                }
+
+                string originalName = computerNameKey.GetValue("ComputerName")?.ToString() ?? string.Empty;
+                string newName = "SecHex-" + RandomId(7);
+
+                computerNameKey.SetValue("ComputerName", newName);
+                computerNameKey.SetValue("ActiveComputerName", newName);
+                computerNameKey.SetValue("ComputerNamePhysicalDnsDomain", "");
+
+                activeComputerNameKey.SetValue("ComputerName", newName);
+                activeComputerNameKey.SetValue("ActiveComputerName", newName);
+                activeComputerNameKey.SetValue("ComputerNamePhysicalDnsDomain", "");
+
+                hostnameKey.SetValue("Hostname", newName);
+                hostnameKey.SetValue("NV Hostname", newName);
+
+                if (interfacesKey != null)
+                {
+                    foreach (string interfaceName in interfacesKey.GetSubKeyNames())
                     {
-                        foreach (string interfaceName in interfacesKey.GetSubKeyNames())
-                        {
-                            using (RegistryKey interfaceKey = interfacesKey.OpenSubKey(interfaceName, true))
-                            {
-                                if (interfaceKey != null)
-                                {
-                                    interfaceKey.SetValue("Hostname", newName);
-                                    interfaceKey.SetValue("NV Hostname", newName);
-                                }
-                            }
-                        }
+                        using RegistryKey? interfaceKey = interfacesKey.OpenSubKey(interfaceName, true);
+                        if (interfaceKey == null)
+                            continue;
+
+                        interfaceKey.SetValue("Hostname", newName);
+                        interfaceKey.SetValue("NV Hostname", newName);
                     }
                 }
 
@@ -1039,146 +1310,159 @@ namespace SecHex_GUI
                 string logAfter = "ComputerName - After: " + newName;
                 SaveLogs("pcname", logBefore, logAfter);
                 ShowNotification("PC-Name successfully spoofed.", NotificationType.Success);
-
+                return true;
             }
             catch (Exception ex)
             {
                 ShowNotification("An error occurred while spoofing the PC name: " + ex.Message, NotificationType.Error);
+                return false;
             }
         }
 
 
         private void display_Click(object sender, EventArgs e)
         {
+            SpoofDisplay();
+        }
+
+        private bool SpoofDisplay()
+        {
             try
             {
-                RegistryKey displaySettings = Registry.CurrentUser.OpenSubKey("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\RunMRU", true);
-
-                if (displaySettings != null)
-                {
-                    string originalDisplayId = displaySettings.GetValue("MRU0")?.ToString();
-                    int displayId = RandomDisplayId();
-                    string spoofedDisplayId = $"SpoofedDisplay{displayId}";
-
-                    displaySettings.SetValue("MRU0", spoofedDisplayId);
-                    displaySettings.SetValue("MRU1", spoofedDisplayId);
-                    displaySettings.SetValue("MRU2", spoofedDisplayId);
-                    displaySettings.SetValue("MRU3", spoofedDisplayId);
-                    displaySettings.SetValue("MRU4", spoofedDisplayId);
-
-                    string logBefore = "Display ID - Before: " + originalDisplayId;
-                    string logAfter = "Display ID - After: " + displayId;
-                    SaveLogs("display", logBefore, logAfter);
-
-                    ShowNotification("Display successfully spoofed.", NotificationType.Success);
-                }
-                else
+                using RegistryKey? displaySettings = Registry.CurrentUser.OpenSubKey(
+                    "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\RunMRU", true);
+                if (displaySettings == null)
                 {
                     ShowNotification("Display settings registry key not found.", NotificationType.Error);
+                    return false;
                 }
+
+                string? originalDisplayId = displaySettings.GetValue("MRU0")?.ToString();
+                int displayId = RandomDisplayId();
+                string spoofedDisplayId = $"SpoofedDisplay{displayId}";
+
+                displaySettings.SetValue("MRU0", spoofedDisplayId);
+                displaySettings.SetValue("MRU1", spoofedDisplayId);
+                displaySettings.SetValue("MRU2", spoofedDisplayId);
+                displaySettings.SetValue("MRU3", spoofedDisplayId);
+                displaySettings.SetValue("MRU4", spoofedDisplayId);
+
+                SaveLogs("display", "Display ID - Before: " + originalDisplayId, "Display ID - After: " + spoofedDisplayId);
+                ShowNotification("Display successfully spoofed.", NotificationType.Success);
+                return true;
             }
             catch (Exception ex)
             {
                 ShowNotification("An error occurred while changing the display ID: " + ex.Message, NotificationType.Error);
+                return false;
             }
         }
 
-        private int RandomDisplayId()
+        private static int RandomDisplayId()
         {
-            Random rnd = new Random();
-            return rnd.Next(1, 9);
+            return Random.Shared.Next(1, 9);
         }
 
 
         private void efi_Click(object sender, EventArgs e)
         {
+            SpoofEfi();
+        }
+
+        private bool SpoofEfi()
+        {
             try
             {
-                using (RegistryKey efiVariables = Registry.LocalMachine.OpenSubKey("SYSTEM\\CurrentControlSet\\Control\\Nsi\\{eb004a03-9b1a-11d4-9123-0050047759bc}\\26", true))
+                using RegistryKey? efiVariables = Registry.LocalMachine.OpenSubKey(
+                    "SYSTEM\\CurrentControlSet\\Control\\Nsi\\{eb004a03-9b1a-11d4-9123-0050047759bc}\\26", true);
+                if (efiVariables == null)
                 {
-                    if (efiVariables != null)
-                    {
-                        string efiVariableIdBefore = efiVariables.GetValue("VariableId")?.ToString();
-
-                        string newEfiVariableId = Guid.NewGuid().ToString();
-                        efiVariables.SetValue("VariableId", newEfiVariableId);
-                        string logBefore = "EFI Variable ID - Before: " + efiVariableIdBefore;
-                        string logAfter = "EFI Variable ID - After: " + newEfiVariableId;
-                        SaveLogs("efi", logBefore, logAfter);
-
-                        ShowNotification("EFI successfully spoofed.", NotificationType.Success);
-                    }
-                    else
-                    {
-                        ShowNotification("EFI variables registry key not found.", NotificationType.Error);
-                    }
+                    ShowNotification("EFI variables registry key not found.", NotificationType.Error);
+                    return false;
                 }
+
+                string? efiVariableIdBefore = efiVariables.GetValue("VariableId")?.ToString();
+                string newEfiVariableId = Guid.NewGuid().ToString();
+                efiVariables.SetValue("VariableId", newEfiVariableId);
+
+                SaveLogs("efi",
+                    "EFI Variable ID - Before: " + efiVariableIdBefore,
+                    "EFI Variable ID - After: " + newEfiVariableId);
+                ShowNotification("EFI successfully spoofed.", NotificationType.Success);
+                return true;
             }
             catch (Exception ex)
             {
                 ShowNotification("An error occurred while executing the EFI Function: " + ex.Message, NotificationType.Error);
+                return false;
             }
         }
 
 
         private void siticoneButton1_Click(object sender, EventArgs e)
         {
+            SpoofSmbios();
+        }
+
+        private bool SpoofSmbios()
+        {
             try
             {
-                using (RegistryKey smbiosData = Registry.LocalMachine.OpenSubKey("HARDWARE\\DESCRIPTION\\System\\BIOS", true))
+                using RegistryKey? smbiosData = Registry.LocalMachine.OpenSubKey("HARDWARE\\DESCRIPTION\\System\\BIOS", true);
+                if (smbiosData == null)
                 {
-                    if (smbiosData != null)
-                    {
-                        string serialNumberBefore = smbiosData.GetValue("SystemSerialNumber")?.ToString();
-
-                        string newSerialNumber = RandomId(10);
-                        smbiosData.SetValue("SystemSerialNumber", newSerialNumber);
-                        string logBefore = "SMBIOS SystemSerialNumber - Before: " + serialNumberBefore;
-                        string logAfter = "SMBIOS SystemSerialNumber - After: " + newSerialNumber;
-                        SaveLogs("smbios", logBefore, logAfter);
-
-                        ShowNotification("SMBIOS successfully spoofed.", NotificationType.Success);
-                    }
-                    else
-                    {
-                        ShowNotification("SMBIOS data registry key not found.", NotificationType.Error);
-                    }
+                    ShowNotification("SMBIOS data registry key not found.", NotificationType.Error);
+                    return false;
                 }
+
+                string? serialNumberBefore = smbiosData.GetValue("SystemSerialNumber")?.ToString();
+                string newSerialNumber = RandomId(10);
+                smbiosData.SetValue("SystemSerialNumber", newSerialNumber);
+
+                SaveLogs("smbios",
+                    "SMBIOS SystemSerialNumber - Before: " + serialNumberBefore,
+                    "SMBIOS SystemSerialNumber - After: " + newSerialNumber);
+                ShowNotification("SMBIOS successfully spoofed.", NotificationType.Success);
+                return true;
             }
             catch (Exception ex)
             {
                 ShowNotification("An error occurred while executing the SMBIOS Function: " + ex.Message, NotificationType.Error);
+                return false;
             }
         }
 
         private void product_Click(object sender, EventArgs e)
         {
+            SpoofProductId();
+        }
+
+        private bool SpoofProductId()
+        {
             try
             {
-                using (RegistryKey productKey = Registry.LocalMachine.OpenSubKey("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", true))
+                using RegistryKey? productKey = Registry.LocalMachine.OpenSubKey(
+                    "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", true);
+                if (productKey == null)
                 {
-                    if (productKey != null)
-                    {
-                        string originalProductId = productKey.GetValue("ProductId")?.ToString();
-
-                        string newProductId = RandomIdprid(20);
-                        productKey.SetValue("ProductId", newProductId);
-
-                        string logBefore = "Product ID - Before: " + originalProductId;
-                        string logAfter = "Product ID - After: " + newProductId;
-                        SaveLogs("product", logBefore, logAfter);
-
-                        ShowNotification("Product ID successfully spoofed.", NotificationType.Success);
-                    }
-                    else
-                    {
-                        ShowNotification("Product registry key not found.", NotificationType.Error);
-                    }
+                    ShowNotification("Product registry key not found.", NotificationType.Error);
+                    return false;
                 }
+
+                string? originalProductId = productKey.GetValue("ProductId")?.ToString();
+                string newProductId = RandomIdprid(23);
+                productKey.SetValue("ProductId", newProductId);
+
+                SaveLogs("product",
+                    "Product ID - Before: " + originalProductId,
+                    "Product ID - After: " + newProductId);
+                ShowNotification("Product ID successfully spoofed.", NotificationType.Success);
+                return true;
             }
             catch (Exception ex)
             {
                 ShowNotification("An error occurred while changing the Product ID: " + ex.Message, NotificationType.Error);
+                return false;
             }
         }
 
@@ -1207,7 +1491,16 @@ namespace SecHex_GUI
             try
             {
                 RestoreSnapshot();
-                File.Delete(SnapshotPath);
+                try
+                {
+                    File.Delete(SnapshotPath);
+                }
+                catch (IOException)
+                {
+                }
+                catch (UnauthorizedAccessException)
+                {
+                }
                 MessageBox.Show("System values restored successfully. A reboot may be required.",
                     "Restore Successful", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
@@ -1220,97 +1513,57 @@ namespace SecHex_GUI
 
         private void req_Click(object sender, EventArgs e)
         {
-            string[] registryEntries = new string[]
+            if (!HasRequiredRegistryEntries(out List<string> missingEntries))
             {
-        "HARDWARE\\DEVICEMAP\\Scsi",
-        "HARDWARE\\DESCRIPTION\\System\\MultifunctionAdapter\\0\\DiskController\\0\\DiskPeripheral",
-        "SYSTEM\\CurrentControlSet\\Control\\ComputerName\\ComputerName",
-        "SYSTEM\\CurrentControlSet\\Control\\ComputerName\\ActiveComputerName",
-        "SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters",
-        "SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces",
-        "SYSTEM\\CurrentControlSet\\Control\\IDConfigDB\\Hardware Profiles\\0001",
-        "SOFTWARE\\Microsoft\\Cryptography",
-        "SOFTWARE\\Microsoft\\SQMClient",
-        "SYSTEM\\CurrentControlSet\\Control\\SystemInformation",
-        "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate",
-        "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e972-e325-11ce-bfc1-08002be10318}",
-        "SYSTEM\\CurrentControlSet\\Control\\Nsi\\{eb004a03-9b1a-11d4-9123-0050047759bc}\\26",
-        "HARDWARE\\DESCRIPTION\\System\\BIOS"
-            };
-
-            List<string> missingEntries = new List<string>();
-
-            foreach (string entry in registryEntries)
-            {
-                using (RegistryKey key = Registry.LocalMachine.OpenSubKey(entry))
-                {
-                    if (key == null)
-                    {
-                        missingEntries.Add(entry);
-                    }
-                }
-            }
-
-            if (missingEntries.Count > 0)
-            {
-                string errorMessage = Encoding.UTF8.GetString(Convert.FromBase64String("UmVnaXN0cnkgZW50cmllcyBub3QgZm91bmQ6"));
+                string errorMessage = "Registry entries not found:";
                 foreach (string entry in missingEntries)
-                {
-                    errorMessage += Encoding.UTF8.GetString(Convert.FromBase64String("Cg==")) + entry;
-                }
+                    errorMessage += Environment.NewLine + entry;
                 ShowNotification(errorMessage, NotificationType.Error);
             }
             else
             {
-                ShowNotification(Encoding.UTF8.GetString(Convert.FromBase64String("QWxsIHJlZ2lzdHJ5IGVudHJpZXMgZXhpc3Qu")), NotificationType.Success);
+                ShowNotification("All registry entries exist.", NotificationType.Success);
             }
         }
 
-        private void Enable_LocalAreaConnection(string adapterId, bool enable)
-        {
-            using (var process = new Process())
-            {
-                process.StartInfo.FileName = "netsh";
-                process.StartInfo.Arguments = $"interface set interface \"{adapterId}\" {(enable ? "enable" : "disable")}";
-                process.StartInfo.UseShellExecute = false;
-                process.StartInfo.CreateNoWindow = true;
-                process.Start();
-                process.WaitForExit();
-            }
-        }
-
-
-        private bool isAnimationRunnin = false;
 
         private async void ShowNotification(string message, NotificationType type)
         {
-            if (isAnimationRunnin)
+            await notificationLock.WaitAsync();
+            try
             {
-                while (isAnimationRunnin)
+                if (IsDisposed)
+                    return;
+
+                SystemSounds.Exclamation.Play();
+
+                string originalMessage = label1.Text;
+                Color originalColor = label1.ForeColor;
+                bool originalVisibility = label1.Visible;
+
+                try
                 {
-                    await Task.Delay(20);
+                    label1.Text = message;
+
+                    Color startColor = Color.Magenta;
+                    Color targetColor = Color.FromArgb(255, 16, 16, 17);
+
+                    await ChangeColor(label1, startColor, targetColor, 300);
+                }
+                finally
+                {
+                    if (!IsDisposed && !label1.IsDisposed)
+                    {
+                        label1.Text = originalMessage;
+                        label1.ForeColor = originalColor;
+                        label1.Visible = originalVisibility;
+                    }
                 }
             }
-
-            SystemSounds.Exclamation.Play();
-            isAnimationRunnin = true;
-
-            string originalMessage = label1.Text;
-            Color originalColor = label1.ForeColor;
-            bool originalVisibility = label1.Visible;
-
-            label1.Text = message;
-
-            Color startColor = Color.Magenta;
-            Color targetColor = Color.FromArgb(255, 16, 16, 17);
-
-            await ChangeColor(label1, startColor, targetColor, 300);
-
-            label1.Text = originalMessage;
-            label1.ForeColor = originalColor;
-            label1.Visible = originalVisibility;
-
-            isAnimationRunnin = false;
+            finally
+            {
+                notificationLock.Release();
+            }
         }
 
         private async Task ChangeColor(Label label, Color startColor, Color targetColor, int duration)
@@ -1323,6 +1576,9 @@ namespace SecHex_GUI
                 int currentR = startColor.R + (int)Math.Round((double)i / steps * (targetColor.R - startColor.R));
                 int currentG = startColor.G + (int)Math.Round((double)i / steps * (targetColor.G - startColor.G));
                 int currentB = startColor.B + (int)Math.Round((double)i / steps * (targetColor.B - startColor.B));
+
+                if (label.IsDisposed)
+                    return;
 
                 label.ForeColor = Color.FromArgb(255, currentR, currentG, currentB);
                 await Task.Delay(delay);
@@ -1367,15 +1623,10 @@ namespace SecHex_GUI
 
         private void logwind_CheckedChanged(object sender, EventArgs e)
         {
-            if (logWindow == null || logWindow.IsDisposed)
-            {
-                logWindow = new logs();
-                logWindow.Show();
-            }
+            if (logwind.Checked)
+                OpenLogWindow();
             else
-            {
-                logWindow.Show();
-            }
+                CloseLogWindow();
         }
 
         private void lgbt_CheckedChanged(object sender, EventArgs e)
@@ -1384,11 +1635,11 @@ namespace SecHex_GUI
 
             if (checkBox.Checked)
             {
-                AnimateButtonsBorderColor(disk, winid, disk, efi, HwProfile, spoofall, mac, display, pcname, backup, product, req, sm, BIOSReleaseDate, MachineId);
+                AnimateButtonsBorderColor(disk, winid, efi, HwProfile, spoofall, mac, display, pcname, backup, product, req, sm, BIOSReleaseDate, MachineId);
             }
             else
             {
-                StopButtonAnimation(disk, winid, disk, efi, HwProfile, spoofall, mac, display, pcname, backup, product, req, sm, BIOSReleaseDate, MachineId);
+                StopButtonAnimation(disk, winid, efi, HwProfile, spoofall, mac, display, pcname, backup, product, req, sm, BIOSReleaseDate, MachineId);
             }
         }
 
