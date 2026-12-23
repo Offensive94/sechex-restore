@@ -1,76 +1,15 @@
-﻿using MetroFramework.Drawing;
-using Microsoft.Win32;
-using Siticone.Desktop.UI.WinForms;
-using System.Diagnostics;
-using System.Drawing.Drawing2D;
-using System.Net.NetworkInformation;
-using System.Security.Cryptography;
-using System.Text;
-using MetroFramework.Controls;
-
-
-namespace SecHex_GUI
+﻿namespace SecHex_GUI
 {
-
     public partial class logs : Form
     {
-
-        private System.Windows.Forms.Timer timer;
-        private float animationProgress = 0.0f;
-        private int steps = 270;
-        private Color startColor = Color.FromArgb(23, 23, 23);
-        private Color middleColor = Color.FromArgb(248, 248, 248);
-        private Color endColor = Color.FromArgb(23, 23, 23);
-        private Color currentColor;
         private bool isDragging;
         private Point offset;
-        private bool isAnimationRunning = false;
 
         public logs()
         {
             InitializeComponent();
-
-
-            timer = new System.Windows.Forms.Timer();
-            timer.Interval = 100;
-            timer.Tick += timer_Tick;
-
             this.DoubleBuffered = true;
-            timer.Start();
         }
-
-
-
-        private void timer_Tick(object sender, EventArgs e)
-        {
-            int currentR, currentG, currentB;
-            if (animationProgress < 0.5f)
-            {
-                float subProgress = animationProgress * 2;
-                currentR = (int)(startColor.R + (middleColor.R - startColor.R) * subProgress);
-                currentG = (int)(startColor.G + (middleColor.G - startColor.G) * subProgress);
-                currentB = (int)(startColor.B + (middleColor.B - startColor.B) * subProgress);
-            }
-            else
-            {
-                float subProgress = (animationProgress - 0.5f) * 2;
-                currentR = (int)(middleColor.R + (endColor.R - middleColor.R) * subProgress);
-                currentG = (int)(middleColor.G + (endColor.G - middleColor.G) * subProgress);
-                currentB = (int)(middleColor.B + (endColor.B - middleColor.B) * subProgress);
-            }
-            currentColor = Color.FromArgb(currentR, currentG, currentB);
-
-            animationProgress += 1.0f / steps;
-            if (animationProgress >= 1.0f)
-            {
-                animationProgress = 0.0f;
-            }
-
-            this.Invalidate();
-        }
-
-
-
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
@@ -109,6 +48,9 @@ namespace SecHex_GUI
 
             richTextBoxLogs.SelectionColor = Color.White;
             richTextBoxLogs.AppendText(logEntryAfter + Environment.NewLine);
+
+            richTextBoxLogs.SelectionStart = richTextBoxLogs.TextLength;
+            richTextBoxLogs.ScrollToCaret();
         }
 
         private void richTextBoxLogs_TextChanged(object sender, EventArgs e)
