@@ -7,7 +7,6 @@ namespace SecHex_GUI
         {
             ApplicationConfiguration.Initialize();
             Application.Run(new Spoofy());
-            Application.EnableVisualStyles();
         }
     }
 }
